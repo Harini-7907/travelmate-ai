@@ -9,6 +9,7 @@ import app.models  # noqa: F401 - ensure all models are registered
 from app.database.base import Base
 from app.database.session import get_db
 from app.main import app
+from app.websocket.manager import ws_manager
 
 TEST_DATABASE_URL = "sqlite:///:memory:"
 
@@ -38,7 +39,8 @@ TestingSessionLocal = sessionmaker(
 
 @pytest.fixture()
 def db_session() -> Generator[Session, None, None]:
-    """Create a fresh isolated database schema for each test function."""
+    """Create a fresh isolated database schema and clean WebSocket manager state for each test."""
+    ws_manager.reset_state()
     Base.metadata.create_all(bind=test_engine)
     session = TestingSessionLocal()
     try:
@@ -46,6 +48,7 @@ def db_session() -> Generator[Session, None, None]:
     finally:
         session.close()
         Base.metadata.drop_all(bind=test_engine)
+        ws_manager.reset_state()
 
 
 @pytest.fixture()

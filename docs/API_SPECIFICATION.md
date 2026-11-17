@@ -179,32 +179,73 @@ Submits a traveler's natural-language, constraint-bound question to the AI Conci
 
 ---
 
-## 3. WebSocket Event Contract (PRD Section 7.3.4)
+## 3. Collaborative Board, Chat, Voting & Reconnection REST Endpoints
 
-### Connection Endpoint
-`ws://<host>/ws/trips/{tripId}?token=<jwt_access_token>`
+| Method & Endpoint | Required Role | Status & Error Codes | Description |
+| :--- | :--- | :--- | :--- |
+| `POST /api/v1/trips/{trip_id}/ws-ticket` | Trip Member (`viewer`+) | `201 Created`, `403`, `404` | Issues a short-lived (`60s`), single-use cryptographic ticket (`wst_...`) for authenticating WebSocket handshakes without exposing JWTs in URLs/logs. |
+| `GET /api/v1/trips/{trip_id}/presence` | Trip Member (`viewer`+) | `200 OK`, `403`, `404` | Returns live room presence roster (`participantCount`, `leaderOnline`, `activeParticipants`) without exposing emails or password hashes. |
+| `GET /api/v1/trips/{trip_id}/sync?lastSequence={n}` | Trip Member (`viewer`+) | `200 OK`, `403`, `404` | Returns `currentSequence`, full `board` items, `recentChat`, `presence`, and `missedEvents` (`sequence > lastSequence`) for reconnection recovery. |
+| `POST /api/v1/venues` | System Admin (`admin` only) | `201 Created`, `401 MISSING_TOKEN`, `403 INSUFFICIENT_PERMISSIONS`, `409 DUPLICATE_VENUE_ID`, `422` | Creates a destination venue record in `venue_metadata` (`admin` role strictly enforced server-side; `viewer`, `planner`, and `leader` are rejected with `403`). |
+| `GET /api/v1/destinations/{destination}/venues?near={lat,lng}&radiusKm={n}` | Public / Authenticated | `200 OK`, `400 INVALID_COORDINATES` | Lists destination venues with optional Haversine/PostGIS radius filtering (`PRD 7.3.2`). |
+| `GET /api/v1/trips/{trip_id}/items` | Trip Member (`viewer`+) | `200 OK`, `403` | Lists all itinerary items ordered by `(dayIndex, startTime)`. |
+| `POST /api/v1/trips/{trip_id}/items` | Trip `planner`, `leader`, `admin` | `201 Created`, `400 INVALID_DAY_INDEX`, `403`, `404 VENUE_NOT_FOUND` | Adds an itinerary item (`positionVersion=1`), persists to DB, and broadcasts `trip.board.item.created`. |
+| `PATCH /api/v1/trips/{trip_id}/items/{item_id}` | Trip `planner`, `leader`, `admin` | `200 OK`, `403`, `404`, `409 STALE_ITEM_VERSION` / `ITEM_LOCKED` / `ITEM_IN_VOTING` | Updates an item after checking `expectedVersion == positionVersion`; increments `positionVersion` and broadcasts `trip.board.item.updated`. |
+| `PATCH /api/v1/trips/{trip_id}/items/{item_id}/move` | Trip `planner`, `leader`, `admin` | `200 OK`, `403`, `404`, `409 STALE_ITEM_VERSION` / `ITEM_LOCKED` / `ITEM_IN_VOTING` | Moves an item to a new `dayIndex`/`startTime`/`endTime` with optimistic concurrency check and broadcasts `trip.board.item.moved`. |
+| `DELETE /api/v1/trips/{trip_id}/items/{item_id}` | Trip `planner`, `leader`, `admin` | `200 OK`, `403`, `404`, `409 ITEM_LOCKED` / `ITEM_IN_VOTING` | Deletes an item from the DB and broadcasts `trip.board.item.deleted`. |
+| `POST /api/v1/trips/{trip_id}/items/{item_id}/lock` | Trip `leader` or `admin` | `200 OK`, `403`, `404`, `409 STALE_ITEM_VERSION` | Locks (`lifecycleStage="locked"`) or unlocks (`"drafting"`) an itinerary item and broadcasts `trip.board.item.updated`. |
+| `GET /api/v1/trips/{trip_id}/chat?limit=50&offset=0` | Trip Member (`viewer`+) | `200 OK`, `403` | Returns paginated persistent chat history ordered chronologically. |
+| `POST /api/v1/trips/{trip_id}/chat` | Unmuted Trip Member (`viewer`+) | `201 Created`, `403 USER_MUTED`, `422` | Validates non-empty message (`1..2000` chars), deduplicates by `clientMessageId`, persists to DB, and broadcasts `trip.chat.message`. |
+| `GET /api/v1/trips/{trip_id}/items/{item_id}/vote` | Trip Member (`viewer`+) | `200 OK`, `403`, `404` | Returns current or resolved contested-slot vote tally and voters. |
+| `POST /api/v1/trips/{trip_id}/items/{item_id}/vote/open` | Trip `leader` or `admin` | `200 OK`, `403`, `409 INVALID_VOTE_STATE_TRANSITION` | Transitions item `drafting -> voting`, sets candidate venues & expiration, and broadcasts `trip.vote.open`. |
+| `POST /api/v1/trips/{trip_id}/items/{item_id}/vote/cast` | Trip `planner`, `leader`, `admin` | `200 OK`, `403`, `409 DUPLICATE_VOTE` / `VOTE_NOT_OPEN` / `VOTE_ALREADY_RESOLVED` | Records a single vote per participant in `item_votes` and broadcasts `trip.vote.cast` with updated tally. |
+| `POST /api/v1/trips/{trip_id}/items/{item_id}/vote/resolve` | Trip `leader` or `admin` | `200 OK`, `403`, `409 VOTE_NOT_OPEN` / `VOTE_ALREADY_RESOLVED` | Resolves the vote, applies the winning venue to the item, locks the item (`voting -> locked`), and broadcasts `trip.vote.resolved`. |
+
+---
+
+## 4. WebSocket Event Contract (PRD Section 7.3.4 & Phase 4)
+
+### Connection Endpoints & Authentication
+- **Primary Endpoint**: `ws://<host>/api/v1/ws/trips/{trip_id}?ticket=<single_use_ticket>&lastSequence=<n>`
+- **Alias Endpoint**: `ws://<host>/ws/trips/{trip_id}`
+- **Supported Authentication Methods**:
+  1. **Single-Use Ticket (Recommended)**: Obtain via `POST /api/v1/trips/{trip_id}/ws-ticket` and pass `?ticket=wst_...` (expires in 60s, consumed on first handshake).
+  2. **Authorization Header**: `Authorization: Bearer <jwt_access_token>`
+  3. **Token Query Parameter**: `?token=<jwt_access_token>`
+- **Close Codes**:
+  - `4001`: Unauthenticated, expired token/ticket, or reused single-use ticket.
+  - `4003`: Authenticated user is not a participant of `{trip_id}`.
+  - `4004`: Requested `{trip_id}` does not exist.
 
 ### Standard Event Envelope
-Every client-to-server and server-to-client WebSocket frame adheres strictly to the PRD envelope:
+Every outbound WebSocket event frame includes:
 ```json
 {
   "event": "<event.name>",
+  "eventId": "evt_8a91bc02f41290e1",
+  "sequence": 14,
   "tripId": "tr_44210",
   "payload": {},
-  "ts": 1690000000123
+  "timestamp": "2026-11-17T14:30:00+00:00",
+  "ts": 1763389800123
 }
 ```
 
-### Mandatory Core Events
+### Implemented WebSocket Events
 
-| Event Name | Direction | Payload Schema | Description |
+| Event Name | Direction | Required Role | Description & Behavior |
 | :--- | :--- | :--- | :--- |
-| `trip.board.update` | Bidirectional | `{ "itemId": "it_9012", "venueId": "v_3391", "dayIndex": 1, "startTime": "17:00", "endTime": "18:30", "lifecycleStage": "drafting", "positionVersion": 4 }` | Broadcasts atomic pin, move, or lock mutations across all connected planners in `< 100ms`. |
-| `trip.board.conflict` | Server → Client | `{ "conflictType": "overlap" \| "budgetBreach" \| "versionConflict", "itemIds": ["it_9012", "it_9015"], "details": "..." }` | Emitted within `< 1s` when a schedule overlap or budget ceiling breach occurs, or immediately to the losing client on a stale `positionVersion` move. |
-| `trip.presence.update` | Server → Client | `{ "participantId": "u_733", "action": "joined" \| "left" \| "leader_disconnected", "participantCount": 4 }` | Live room presence roster and deterministic Leader disconnect notification. |
-| `trip.chat.message` | Bidirectional | `{ "messageId": "msg_101", "userId": "u_733", "body": "Let's book the 5 PM tour!", "tsSeconds": 1690000000, "reactions": {} }` | Real-time group chat message, typing status, or emoji reaction update. |
-| `trip.vote.open` | Bidirectional (`leader`) | `{ "itemId": "it_9012", "candidateVenueIds": ["v_3391", "v_3395"], "closesAt": 1690000060000 }` | Transitions item to `voting` stage and opens a timed group vote. |
-| `trip.vote.cast` | Client → Server (`planner`+) | `{ "itemId": "it_9012", "userId": "u_733", "choiceVenueId": "v_3391" }` | Records a single vote per participant for the contested slot. |
-| `trip.vote.resolved` | Server → Client | `{ "itemId": "it_9012", "winningVenueId": "v_3391", "tally": { "v_3391": 3, "v_3395": 1 } }` | Tallied by the AI Concierge; applies winning venue to the board simultaneously for all clients. |
-| `trip.ai.suggestion` | Server → Client | `{ "questionId": "q_88", "userId": "u_733", "answer": "...", "suggestedVenueId": "v_3391", "sourceEvents": ["venue_3391"] }` | Real-time broadcast of grounded AI Concierge suggestion to the room. |
-| `trip.sync.ping` / `trip.sync.pong` | Bidirectional | `{ "clientSentAt": 1690000000100, "serverReceivedAt": 1690000000112 }` | Measures connection quality and verifies `< 100ms` sync drift target. |
+| `trip.sync.state` | Server → Client | `viewer`+ | Sent immediately upon connection and in response to `trip.sync.request`; contains `currentSequence`, `board`, `recentChat`, `presence`, and `missedEvents`. |
+| `trip.sync.request` | Client → Server | `viewer`+ | Requests state resynchronization and missed events since `payload.lastSequence`. |
+| `trip.sync.ping` / `trip.sync.pong` | Bidirectional | `viewer`+ | Measures connection latency (`clientSentAt`, `serverReceivedAt`). |
+| `trip.presence.update` | Server → Client | `viewer`+ | Broadcast when a user joins (`action="joined"`), reconnects (`"reconnected"`), sends heartbeat (`"active"`), or closes their last active session (`"disconnected"`). Multi-tab aware. |
+| `trip.board.item.created` | Server → Client (`create` from Client) | `planner`+ | Emitted after DB commit when a new item is pinned (`positionVersion=1`). |
+| `trip.board.item.updated` / `trip.board.update` | Bidirectional | `planner`+ (`leader` for lock) | Emitted after DB commit when an item is edited, locked, or unlocked (`positionVersion + 1`). |
+| `trip.board.item.moved` | Server → Client (`move` from Client) | `planner`+ | Emitted after DB commit when an item is moved to a new day/time slot (`positionVersion + 1`). |
+| `trip.board.item.deleted` | Server → Client (`delete` from Client) | `planner`+ | Emitted after DB commit when an item is removed from the board. |
+| `trip.board.conflict` | Server → Client | `planner`+ | Sent directly to the losing client when a move/edit specifies a stale `expectedVersion` (`conflictType="versionConflict"`, includes `currentVersion` and authoritative `currentItem`). |
+| `trip.chat.message` | Bidirectional | Unmuted `viewer`+ | Persists message in `chat_messages` and broadcasts to room (`messageId`, `userId`, `senderName`, `body`, `tsSeconds`). |
+| `trip.vote.open` | Bidirectional | `leader` / `admin` | Opens a contested-slot vote (`drafting -> voting`) and broadcasts candidate venues & expiration. |
+| `trip.vote.cast` | Bidirectional | `planner`+ | Persists single participant vote in `item_votes` and broadcasts live `tally` and `totalVotes`. |
+| `trip.vote.resolved` | Bidirectional | `leader` / `admin` | Tallies votes, applies `winningVenueId` to the board item, transitions item to `locked`, and broadcasts resolution. |
+| `trip.error` | Server → Client | Any | Returned to sender on unknown event types (`UNKNOWN_EVENT_TYPE`), validation errors (`VALIDATION_ERROR`), duplicate votes (`DUPLICATE_VOTE`), or unauthorized actions (`INSUFFICIENT_ROOM_PERMISSIONS`). |

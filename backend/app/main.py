@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.router import api_v1_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
+from app.websocket.gateway import ws_router
 
 
 @asynccontextmanager
@@ -40,6 +41,8 @@ def create_application() -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(api_v1_router, prefix=settings.API_V1_PREFIX)
+    # Also mount root /ws/trips/{trip_id} alias alongside /api/v1/ws/trips/{trip_id}
+    app.include_router(ws_router)
 
     return app
 

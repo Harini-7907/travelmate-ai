@@ -82,8 +82,18 @@ To guarantee the **100% Constraint Match Validity KPI** (`PRD Section 1.3 & 6.2`
    - Passes **only** the verified, ranked candidate records (and transit/weather context retrieved via `pgvector`) into the synthesis prompt, attaching explicit `suggestedVenueId` and `sourceEvents` citations (`["venue_3391"]`). If zero candidates survive Stage 1, the engine immediately returns a polite, grounded explanation without calling the generator or inventing a venue.
 
 ### 2.3 Lock-Free Optimistic Concurrency & In-Memory Room State
-- Each active Trip Room maintains its authoritative board state in memory (backed by Redis write-through caching) and uses an incrementing `position_version` integer on every `ItineraryItem`.
-- Concurrent moves to the same item with a stale `position_version` fail immediately and return the current server state plus a `trip.board.conflict` (`versionConflict`) notification to the losing client.
+- Each active Trip Room maintains its authoritative board state in PostgreSQL (with `ConnectionManager` tracking monotonic room event `sequence` numbers and a bounded recent-event buffer) and uses an incrementing `position_version` integer on every `ItineraryItem`.
+- Concurrent moves or edits to the same item with a stale `expectedVersion` fail immediately (`409 STALE_ITEM_VERSION` on REST or `trip.board.conflict` with `conflictType="versionConflict"` over WebSockets), returning `currentVersion` and the authoritative `currentItem` state so the losing client reconciles deterministically.
+
+### 2.5 WebSocket Ticket Handshake, Multi-Tab Presence & Reconnection Protocol
+1. **Single-Use Ticket Authentication**: Clients call `POST /api/v1/trips/{trip_id}/ws-ticket` with their `Bearer` access token to obtain a 60-second single-use ticket (`wst_...`) and connect to `/api/v1/ws/trips/{trip_id}?ticket=wst_...` without exposing long-lived JWTs in URLs or server logs.
+2. **Multi-Session Presence Tracking**: `ConnectionManager` tracks active sockets per `(trip_id, user_id)`. Opening multiple browser tabs for the same user increments their `connectionCount`; closing one tab while another remains open does **not** mark the user offline. Only when a user's last socket disconnects does the server emit `trip.presence.update` (`action="disconnected"`, and if the user is the Trip Leader, transitions `trip.status = "leader_disconnected"`).
+3. **Sequence-Based Reconnection Recovery**: Every committed broadcast event increments the room's monotonic `sequence` counter. Reconnecting clients pass `?lastSequence=N` (or send `trip.sync.request`) and receive `trip.sync.state` containing the full current board, recent chat history, live presence roster, and all `missedEvents` with `sequence > N`.
+
+### 2.6 Contested-Slot Voting State Machine
+- **Drafting (`drafting`)**: Freely movable and editable by `planner`/`leader` (with `expectedVersion` check).
+- **Voting (`voting`)**: Opened by `leader` via `trip.vote.open`. Direct edits/moves/deletions are blocked (`409 ITEM_IN_VOTING`). Eligible members (`planner`/`leader`) cast at most one vote (`ItemVote` composite primary key `(itinerary_item_id, user_id)` prevents duplicate votes with `409 DUPLICATE_VOTE`).
+- **Locked (`locked`)**: Resolved by `leader` via `trip.vote.resolve` (or direct lock via `POST /lock`). Applies the winning candidate venue to `item.venue_id`, increments `position_version`, blocks further votes (`409 VOTE_ALREADY_RESOLVED`), and prevents non-leader edits (`409 ITEM_LOCKED`).
 
 ### 2.4 Non-Blocking Async Conflict Detection
 When an item is pinned or moved on the canvas, the WebSocket gateway broadcasts `trip.board.update` immediately (`< 100ms`) and schedules `detect_conflicts(trip_id)` as an asynchronous background task, emitting `trip.board.conflict` (`overlap` or `budgetBreach`) within `< 1 second`.
