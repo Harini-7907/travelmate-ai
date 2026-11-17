@@ -1,0 +1,63 @@
+import importlib
+import pytest
+from fastapi.testclient import TestClient
+
+BACKEND_MODULES = [
+    "app",
+    "app.main",
+    "app.core",
+    "app.core.config",
+    "app.core.exceptions",
+    "app.core.security",
+    "app.database",
+    "app.database.base",
+    "app.database.session",
+    "app.api",
+    "app.api.v1",
+    "app.api.v1.health",
+    "app.api.v1.router",
+    "app.models",
+    "app.schemas",
+    "app.schemas.health",
+    "app.services",
+    "app.websocket",
+    "app.websocket.manager",
+    "app.ai_engine",
+    "app.ai_engine.rag",
+    "app.ai_engine.concierge",
+    "app.ai_engine.constraints",
+    "app.ai_engine.conflict_detection",
+    "app.ai_engine.recommendations",
+    "app.utils",
+]
+
+
+@pytest.mark.parametrize("module_name", BACKEND_MODULES)
+def test_backend_module_imports(module_name: str) -> None:
+    """Verify every backend foundation module imports cleanly without errors."""
+    module = importlib.import_module(module_name)
+    assert module is not None
+
+
+def test_health_check_endpoint(client: TestClient) -> None:
+    """Verify GET /api/v1/health returns 200 OK and expected readiness schema."""
+    response = client.get("/api/v1/health")
+    assert response.status_code == 200
+
+    payload = response.json()
+    assert payload["status"] == "healthy"
+    assert payload["service"] == "travelmate-ai-backend"
+    assert payload["version"] == "1.0.0"
+    assert payload["components"]["api"] == "up"
+    assert payload["components"]["websocket_gateway"] == "up"
+    assert "timestamp" in payload
+
+
+def test_openapi_schema_endpoint(client: TestClient) -> None:
+    """Verify OpenAPI v1 specification generates cleanly."""
+    response = client.get("/api/v1/openapi.json")
+    assert response.status_code == 200
+    schema = response.json()
+    assert schema["info"]["title"] == "TravelMate AI — Trip War Room"
+    assert "/api/v1/health" in schema["paths"]
+

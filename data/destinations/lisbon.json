@@ -1,0 +1,72 @@
+{
+  "destination": "Lisbon, Portugal",
+  "currency": "EUR",
+  "defaultCoordinates": {
+    "lat": 38.7223,
+    "lng": -9.1393
+  },
+  "weatherMetadata": {
+    "season": "Autumn",
+    "averageHighC": 21,
+    "averageLowC": 14,
+    "advisory": "Mild coastal afternoons; carry a light layer for evening riverfront breezes."
+  },
+  "transitMetadata": {
+    "defaultMode": "walking_and_tram",
+    "averageSpeedKmh": 12.0,
+    "notes": "Historic Alfama and Baixa neighborhoods are connected via Tram 28E and walkable cobbled streets."
+  },
+  "venues": [
+    {
+      "venueId": "v_3391",
+      "name": "Taberna da Rua",
+      "category": "dinner",
+      "pricePerPerson": 22.0,
+      "rating": 4.7,
+      "dietaryTags": ["vegetarian", "gluten-free"],
+      "hours": {
+        "open": "11:00",
+        "close": "22:00"
+      },
+      "coordinates": {
+        "lat": 38.7139,
+        "lng": -9.1394
+      },
+      "description": "Intimate Baixa neighborhood bistro known for seasonal petiscos and a fixed-price vegetarian-friendly menu."
+    },
+    {
+      "venueId": "v_3392",
+      "name": "Jardim Vegetariano do Chiado",
+      "category": "dinner",
+      "pricePerPerson": 19.0,
+      "rating": 4.8,
+      "dietaryTags": ["vegetarian", "vegan", "halal", "gluten-free"],
+      "hours": {
+        "open": "12:00",
+        "close": "23:00"
+      },
+      "coordinates": {
+        "lat": 38.7108,
+        "lng": -9.1421
+      },
+      "description": "Plant-forward kitchen in Chiado offering 100% vegan and halal-certified Mediterranean tasting plates."
+    },
+    {
+      "venueId": "v_3395",
+      "name": "Castelo de Sao Jorge Guided Sunset Tour",
+      "category": "tour",
+      "pricePerPerson": 18.0,
+      "rating": 4.9,
+      "dietaryTags": ["vegetarian", "vegan", "halal", "gluten-free"],
+      "hours": {
+        "open": "09:00",
+        "close": "21:00"
+      },
+      "coordinates": {
+        "lat": 38.7139,
+        "lng": -9.1334
+      },
+      "description": "Historic hilltop Moorish castle overlooking terracotta rooftops and the Tagus estuary."
+    }
+  ]
+}
