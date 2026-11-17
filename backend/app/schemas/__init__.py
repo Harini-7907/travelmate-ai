@@ -10,6 +10,22 @@ from app.schemas.auth import (
     UserResponse,
 )
 from app.schemas.health import HealthResponse
+from app.schemas.trip import (
+    InvitationCreateRequest,
+    InvitationJoinRequest,
+    InvitationListResponse,
+    InvitationResponse,
+    JoinTripResponse,
+    MemberListResponse,
+    MemberRemoveResponse,
+    MemberUpdateRequest,
+    TripCreateRequest,
+    TripDeleteResponse,
+    TripListResponse,
+    TripMemberResponse,
+    TripResponse,
+    TripUpdateRequest,
+)
 
 __all__ = [
     "HealthResponse",
@@ -20,4 +36,18 @@ __all__ = [
     "UserResponse",
     "AuthTokenResponse",
     "RolePermissionsResponse",
+    "TripCreateRequest",
+    "TripUpdateRequest",
+    "TripResponse",
+    "TripListResponse",
+    "TripDeleteResponse",
+    "TripMemberResponse",
+    "InvitationCreateRequest",
+    "InvitationJoinRequest",
+    "InvitationResponse",
+    "InvitationListResponse",
+    "JoinTripResponse",
+    "MemberUpdateRequest",
+    "MemberListResponse",
+    "MemberRemoveResponse",
 ]

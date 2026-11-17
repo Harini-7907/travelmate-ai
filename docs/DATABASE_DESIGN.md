@@ -37,6 +37,7 @@ erDiagram
 
     TRIPS {
         uuid id PK
+        varchar name "e.g. Lisbon Autumn War Room"
         varchar invite_code UK "e.g. AB-7Q2K"
         uuid leader_user_id FK
         varchar destination

@@ -17,6 +17,8 @@ BACKEND_MODULES = [
     "app.api.v1",
     "app.api.v1.health",
     "app.api.v1.auth",
+    "app.api.v1.trips",
+    "app.api.v1.invitations",
     "app.api.v1.router",
     "app.models",
     "app.models.enums",
@@ -29,8 +31,10 @@ BACKEND_MODULES = [
     "app.schemas",
     "app.schemas.health",
     "app.schemas.auth",
+    "app.schemas.trip",
     "app.services",
     "app.services.auth_service",
+    "app.services.trip_service",
     "app.websocket",
     "app.websocket.manager",
     "app.ai_engine",
@@ -65,12 +69,23 @@ def test_health_check_endpoint(client: TestClient) -> None:
 
 
 def test_openapi_schema_endpoint(client: TestClient) -> None:
-    """Verify OpenAPI v1 specification generates cleanly with health and auth routes."""
+    """Verify OpenAPI v1 specification generates cleanly with health, auth, trip, invitation, and member routes."""
     response = client.get("/api/v1/openapi.json")
     assert response.status_code == 200
     schema = response.json()
     assert schema["info"]["title"] == "TravelMate AI — Trip War Room"
-    assert "/api/v1/health" in schema["paths"]
-    assert "/api/v1/auth/register" in schema["paths"]
-    assert "/api/v1/auth/login" in schema["paths"]
-    assert "/api/v1/auth/me" in schema["paths"]
+    expected_paths = [
+        "/api/v1/health",
+        "/api/v1/auth/register",
+        "/api/v1/auth/login",
+        "/api/v1/auth/me",
+        "/api/v1/trips",
+        "/api/v1/trips/{trip_id}",
+        "/api/v1/trips/{trip_id}/invitations",
+        "/api/v1/trips/{trip_id}/invitations/{invitation_id}",
+        "/api/v1/trips/{trip_id}/members",
+        "/api/v1/trips/{trip_id}/members/{user_id}",
+        "/api/v1/invitations/join",
+    ]
+    for path in expected_paths:
+        assert path in schema["paths"], f"Missing expected route in OpenAPI schema: {path}"

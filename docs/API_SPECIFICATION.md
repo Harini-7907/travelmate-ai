@@ -61,14 +61,15 @@ Returns service readiness for container orchestrators and uptime checks.
 
 ---
 
-### 2.3 Trip Room Management (`/api/v1/trips`)
+### 2.3 Trip Room, Invitation & Participant Management (`/api/v1/trips` & `/api/v1/invitations`)
 
 #### `POST /api/v1/trips` (Mandatory PRD Endpoint — Section 7.3.1)
-Creates a new Trip Room and assigns the caller as Trip Leader (`leader`).
+Creates a new Trip Room, automatically assigns the authenticated creator as Trip Leader (`leader`), adds their `TripMembership` record, and issues a unique room invitation code (`AB-XXXX`).
 
 **Request:**
 ```json
 {
+  "name": "Lisbon Autumn War Room",
   "destination": "Lisbon, Portugal",
   "startDate": "2026-11-10",
   "endDate": "2026-11-14",
@@ -80,22 +81,41 @@ Creates a new Trip Room and assigns the caller as Trip Leader (`leader`).
 **Response `201 Created`:**
 ```json
 {
+  "id": "tr_44210",
   "tripId": "tr_44210",
+  "name": "Lisbon Autumn War Room",
+  "destination": "Lisbon, Portugal",
+  "startDate": "2026-11-10",
+  "endDate": "2026-11-14",
+  "totalBudget": 1200.0,
+  "maxParticipants": 8,
+  "participantCount": 1,
   "inviteCode": "AB-7Q2K",
   "status": "drafting",
+  "isLocked": false,
   "leaderUserId": "u_501",
-  "createdAt": "2026-09-18T10:15:00Z"
+  "myRoomRole": "leader",
+  "createdAt": "2026-09-18T10:15:00Z",
+  "updatedAt": "2026-09-18T10:15:00Z"
 }
 ```
 
-#### Additional Trip Endpoints
-- `GET /api/v1/trips/{tripId}` — Retrieve full trip room state, itinerary items (with `positionVersion` and `lifecycleStage`), participant list, and live budget breakdown.
-- `POST /api/v1/trips/join` — Join a Trip Room via `{ "inviteCode": "AB-7Q2K" }`.
-- `POST /api/v1/trips/{tripId}/items` — Pin a new candidate activity/lodging card (`planner`/`leader`).
-- `PATCH /api/v1/trips/{tripId}/items/{itemId}/move` — Move an item with optimistic concurrency (`expectedPositionVersion`).
-- `POST /api/v1/trips/{tripId}/items/{itemId}/lock` — Lock or unlock an itinerary item (`leader` only).
-- `POST /api/v1/trips/{tripId}/moderation` — Mute, remove participant, lock room, or transfer leadership (`leader` only).
-- `GET /api/v1/trips/{tripId}/budget` — Return deterministic per-person budget splits (even & weighted), running totals, and remaining headroom.
+#### Complete Trip, Invitation & Member Endpoints
+
+| Method & Endpoint | Required Permission | Status Codes & Error Codes | Description |
+| :--- | :--- | :--- | :--- |
+| `POST /api/v1/trips` | Authenticated user | `201 Created`, `401`, `422` | Creates a Trip Room; creator automatically becomes `leader`. |
+| `GET /api/v1/trips` | Authenticated user | `200 OK`, `401` | Lists only trips the current user belongs to (`{ trips: [...], total: N }`). |
+| `GET /api/v1/trips/{trip_id}` | Trip Member (`viewer`+) or `admin` | `200 OK`, `403 NOT_TRIP_PARTICIPANT`, `404 TRIP_NOT_FOUND` | Retrieves full Trip Room metadata and caller's `myRoomRole`. |
+| `PATCH /api/v1/trips/{trip_id}` | Trip `leader` or `admin` | `200 OK`, `400 INVALID_DATE_RANGE`, `403`, `404`, `409 CAPACITY_BELOW_CURRENT_MEMBERS` | Updates `name`, `destination`, `startDate`, `endDate`, `totalBudget`, `maxParticipants`, `status`, or `isLocked`. |
+| `DELETE /api/v1/trips/{trip_id}?mode=delete\|close` | Trip `leader` or `admin` | `200 OK`, `403`, `404` | Deletes the trip (`mode=delete`) or finalizes/locks the trip and revokes pending invites (`mode=close`). |
+| `POST /api/v1/invitations/join` | Authenticated user | `200 OK`, `400 INVITATION_EXPIRED` / `INVITATION_REVOKED`, `403 INVITATION_EMAIL_MISMATCH`, `404 INVALID_INVITATION_CODE`, `409 DUPLICATE_TRIP_MEMBERSHIP` / `PARTICIPANT_LIMIT_REACHED` | Joins a Trip Room via `inviteCode`; enforces expiry, revocation, duplicate prevention, and `maxParticipants`. |
+| `POST /api/v1/trips/{trip_id}/invitations` | Trip `leader` or `admin` | `201 Created`, `403 ROLE_ESCALATION_FORBIDDEN`, `409 TRIP_CLOSED_OR_LOCKED` | Creates or regenerates (`regenerate=true`) a unique invitation code for `viewer` or `planner` roles. |
+| `GET /api/v1/trips/{trip_id}/invitations` | Trip Member (`viewer`+) or `admin` | `200 OK`, `403`, `404` | Lists invitations for the trip; masks raw codes (`AB-****`) and invitee emails for non-leaders. |
+| `DELETE /api/v1/trips/{trip_id}/invitations/{invitation_id}` | Trip `leader` or `admin` | `200 OK`, `403`, `404 INVITATION_NOT_FOUND` | Revokes an invitation (`status="revoked"`) and rotates the room's primary invite code if it matched. |
+| `GET /api/v1/trips/{trip_id}/members` | Trip Member (`viewer`+) or `admin` | `200 OK`, `403`, `404` | Lists all participants with `roomRole`, `personalBudgetCeiling`, `weightShare`, `isMuted`, and `isLeader`. |
+| `PATCH /api/v1/trips/{trip_id}/members/{user_id}` | Trip `leader` or `admin` | `200 OK`, `403 ROLE_ESCALATION_FORBIDDEN` / `LEADERSHIP_TRANSFER_REQUIRED`, `404 MEMBER_NOT_FOUND`, `409 LEADER_PROTECTION` | Updates a member's `roomRole` (`viewer`/`planner`), `weightShare`, `personalBudgetCeiling`, `isMuted`, or transfers leadership (`roomRole="leader", transferLeadership=true`). |
+| `DELETE /api/v1/trips/{trip_id}/members/{user_id}` | Self (`viewer`/`planner`) or Trip `leader` / `admin` | `200 OK`, `403 INSUFFICIENT_ROOM_PERMISSIONS`, `404 MEMBER_NOT_FOUND`, `409 LEADER_CANNOT_BE_REMOVED` | Removes a participant (when called by Leader/Admin) or allows a non-leader member to leave safely; protects the active Trip Leader from removal without prior leadership transfer. |
 
 ---
 

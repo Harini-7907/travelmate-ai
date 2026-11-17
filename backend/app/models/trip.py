@@ -61,6 +61,9 @@ class Trip(Base):
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
+    name: Mapped[str] = mapped_column(
+        String(160), nullable=False, default="Group Trip"
+    )
     invite_code: Mapped[str] = mapped_column(
         String(16), unique=True, nullable=False, default=generate_invite_code, index=True
     )
