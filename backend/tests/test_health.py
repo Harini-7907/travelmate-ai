@@ -13,13 +13,24 @@ BACKEND_MODULES = [
     "app.database.base",
     "app.database.session",
     "app.api",
+    "app.api.deps",
     "app.api.v1",
     "app.api.v1.health",
+    "app.api.v1.auth",
     "app.api.v1.router",
     "app.models",
+    "app.models.enums",
+    "app.models.user",
+    "app.models.destination",
+    "app.models.trip",
+    "app.models.itinerary",
+    "app.models.budget",
+    "app.models.collaboration",
     "app.schemas",
     "app.schemas.health",
+    "app.schemas.auth",
     "app.services",
+    "app.services.auth_service",
     "app.websocket",
     "app.websocket.manager",
     "app.ai_engine",
@@ -34,7 +45,7 @@ BACKEND_MODULES = [
 
 @pytest.mark.parametrize("module_name", BACKEND_MODULES)
 def test_backend_module_imports(module_name: str) -> None:
-    """Verify every backend foundation module imports cleanly without errors."""
+    """Verify every backend module imports cleanly without errors."""
     module = importlib.import_module(module_name)
     assert module is not None
 
@@ -54,10 +65,12 @@ def test_health_check_endpoint(client: TestClient) -> None:
 
 
 def test_openapi_schema_endpoint(client: TestClient) -> None:
-    """Verify OpenAPI v1 specification generates cleanly."""
+    """Verify OpenAPI v1 specification generates cleanly with health and auth routes."""
     response = client.get("/api/v1/openapi.json")
     assert response.status_code == 200
     schema = response.json()
     assert schema["info"]["title"] == "TravelMate AI — Trip War Room"
     assert "/api/v1/health" in schema["paths"]
-
+    assert "/api/v1/auth/register" in schema["paths"]
+    assert "/api/v1/auth/login" in schema["paths"]
+    assert "/api/v1/auth/me" in schema["paths"]

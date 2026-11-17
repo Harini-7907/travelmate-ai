@@ -48,11 +48,16 @@ Returns service readiness for container orchestrators and uptime checks.
 
 ---
 
-### 2.2 Authentication (`/api/v1/auth`)
-- `POST /api/v1/auth/register` — Register a user with `email`, `password`, `displayName`, `role`, `budgetCeiling`, `dietaryTags`.
-- `POST /api/v1/auth/login` — Authenticate and receive `{ accessToken, refreshToken, tokenType: "bearer", expiresIn: 3600, user }`.
-- `POST /api/v1/auth/refresh` — Exchange a valid `refreshToken` for a new short-lived `accessToken`.
+### 2.2 Authentication & RBAC (`/api/v1/auth`)
+- `POST /api/v1/auth/register` — Register a user with `email`, `password`, `displayName`, `role`, `budgetCeiling`, `dietaryTags`; hashes password via OWASP PBKDF2-HMAC-SHA256 (`600,000` iterations) and returns `{ accessToken, refreshToken, tokenType: "bearer", expiresIn: 3600, user }`.
+- `POST /api/v1/auth/login` — Authenticate credentials and receive `{ accessToken, refreshToken, tokenType: "bearer", expiresIn: 3600, user }`.
+- `POST /api/v1/auth/refresh` — Exchange a valid `refreshToken` for a new short-lived `accessToken` (`<= 3600s`).
 - `GET /api/v1/auth/me` — Return the authenticated user's profile and active RBAC role.
+- `GET /api/v1/auth/permissions` — Return the authenticated user's active role and server-computed capability matrix (`can_view_board`, `can_pin_or_move_items`, `can_cast_vote`, `can_open_vote`, `can_lock_or_override_items`, `can_moderate_room`, `can_manage_venue_datasets`, `can_manage_user_roles`).
+- `GET /api/v1/auth/roles/planner-access` — Server-enforced Planner+ check (`planner`, `leader`, `admin`; rejects `viewer` with `403`).
+- `GET /api/v1/auth/roles/leader-access` — Server-enforced Leader+ check (`leader`, `admin`; rejects `viewer` and `planner` with `403`).
+- `GET /api/v1/auth/roles/admin-access` — Server-enforced Admin-only check (`admin`; rejects `viewer`, `planner`, `leader` with `403`).
+- `PATCH /api/v1/auth/users/{user_id}/role` — Admin-only endpoint to update a user's system-wide RBAC role.
 
 ---
 
