@@ -159,27 +159,140 @@ Surviving candidates are scored and ranked by `rank_candidates()`:
 $$\text{Score} = 0.40 \times \text{Proximity} + 0.30 \times \text{Rating} + 0.30 \times \text{BudgetHeadroom}$$
 with component scores normalized to `[0.0, 1.0]` and deterministic tie-breaking (`final_score`, `proximity_score`, `rating_score`, `budget_headroom_score`, lowest `price_per_person`, `lexical_relevance`, ascending `venueId`).
 
-#### `POST /api/v1/trips/{id}/ai/ask` (Mandatory PRD Endpoint — Section 7.3.3)
-Submits a traveler's natural-language, constraint-bound question to the AI Concierge Engine. Filters candidates strictly through hard constraints (budget ceiling, dietary tags, operating hours + 30m transit buffer, and 2 km anchor proximity), ranks via 40% proximity / 30% rating / 30% budget headroom, and generates a grounded answer citing source venue IDs.
+#### `POST /api/v1/trips/{trip_id}/ai/ask` (Mandatory PRD Endpoint — Section 7.3.3)
+Submits a traveler's natural-language, constraint-bound question to the shared Grounded AI Concierge service (`ask_trip_concierge()`). Enforces deterministic hard constraints across all active trip members, ranks surviving candidates via the 40/30/30 PRD formula, synthesizes a grounded EUR answer (deterministic by default or optional hosted OpenAI-compatible LLM with strict structured-ID grounding validation), persists `ChatMessage(msg_type="ai_answer")`, and broadcasts `trip.ai.suggestion` to connected Trip Room WebSocket participants **after** commit.
 
-**Request:**
+- **Authentication**: Required (`Authorization: Bearer <access_token>`).
+- **Authorization**: Trip Room member (`viewer`, `planner`, `leader`, or `admin`). Non-members receive `403 NOT_A_TRIP_MEMBER`.
+- **Identity Anti-Spoofing & Cross-Trip Isolation**:
+  - Authenticated identity comes exclusively from the verified JWT and `{trip_id}` path parameter.
+  - Optional `userId` / `tripId` payload fields are rejected with `403 USER_IDENTITY_MISMATCH` / `403 TRIP_IDENTITY_MISMATCH` if they do not match the authenticated user or `{trip_id}`.
+  - `anchorItemId` is queried strictly within `{trip_id}`; referencing an item from another trip returns `404 ANCHOR_ITEM_NOT_FOUND` with zero data leakage.
+- **Currency Safety**: Venue catalog prices are stored and compared in `EUR` using exact `Decimal`. Explicit non-EUR `currency` values (`USD`, `INR`, `GBP`, `JPY`, etc.) are rejected with `422`. Non-EUR amounts written in natural language (e.g., `"under $25/person"`, `"under ₹1500"`) are **never** silently converted to `EUR`; the endpoint returns `200 OK` with `needsClarification: true` explaining the EUR-only limitation.
+
+**Request (`application/json`):**
 ```json
 {
-  "userId": "u_733",
-  "question": "Suggest a dinner spot near our 5 PM tour under $25/person",
-  "anchorItemId": "it_9012"
+  "question": "Suggest a vegetarian dinner spot with petiscos near our 5 PM tour under €25/person",
+  "anchorItemId": "9f84b2c1-3d1e-4a7b-9c2a-8b1f2e3a4c5d",
+  "budgetCeilingOverride": "25.00",
+  "currency": "EUR",
+  "radiusKm": 2.0,
+  "category": "dinner",
+  "dietaryTags": ["vegetarian"],
+  "maxRecommendations": 5
+}
+```
+*(All fields except `question` are optional.)*
+
+**Response `200 OK` (Grounded Eligible Recommendations):**
+```json
+{
+  "answer": "Top grounded recommendation in Lisbon, Portugal: Jardim Vegetariano do Chiado (v_3392) | €19.00/person | rating 4.80/5 | 0.83 km from anchor | open 12:00–23:00 | dietary: vegetarian, vegan, halal, gluten-free, dairy-free, nut-free. Other verified options: Taberna da Rua (v_3391, €22.00/person, rating 4.70/5, 0.52 km away); Mouraria Halal Grill & Mezze (v_3393, €16.00/person, rating 4.60/5, 0.31 km away). All listed venues passed deterministic hard constraints: budget <= €25.00/person (EUR); group dietary requirements (vegetarian); within 2.00 km of Castelo de Sao Jorge Guided Sunset Tour; operating hours (after 18:00 (+30 min transit buffer)).",
+  "suggestedVenueId": "v_3392",
+  "recommendedVenueIds": ["v_3392", "v_3391", "v_3393", "v_3404", "v_3399"],
+  "sourceEvents": ["venue_3392", "venue_3391", "venue_3393", "venue_3404", "venue_3399"],
+  "recommendations": [
+    {
+      "venueId": "v_3392",
+      "internalVenueId": "4c2d1e0a-1111-4222-8333-555566667777",
+      "venueName": "Jardim Vegetariano do Chiado",
+      "category": "dinner",
+      "pricePerPerson": "19.00",
+      "currency": "EUR",
+      "rating": 4.8,
+      "dietaryTags": ["vegetarian", "vegan", "halal", "gluten-free", "dairy-free", "nut-free"],
+      "openTime": "12:00",
+      "closeTime": "23:00",
+      "distanceKm": 0.8293,
+      "scores": {
+        "proximity": 0.585361,
+        "rating": 0.96,
+        "budgetHeadroom": 0.24,
+        "final": 0.594144,
+        "lexicalRelevance": 0.142857
+      }
+    }
+  ],
+  "sources": [
+    {
+      "sourceId": "venue_3392",
+      "venueId": "v_3392",
+      "venueName": "Jardim Vegetariano do Chiado",
+      "destination": "Lisbon, Portugal",
+      "category": "dinner",
+      "pricePerPerson": "19.00",
+      "currency": "EUR",
+      "rating": 4.8,
+      "dietaryTags": ["vegetarian", "vegan", "halal", "gluten-free", "dairy-free", "nut-free"],
+      "openTime": "12:00",
+      "closeTime": "23:00"
+    }
+  ],
+  "constraintsApplied": {
+    "effectiveBudgetCeiling": "25.00",
+    "currency": "EUR",
+    "requiredDietaryTags": ["vegetarian"],
+    "category": "dinner",
+    "requestedStartTime": "18:00",
+    "requestedEndTime": null,
+    "anchorItemId": "9f84b2c1-3d1e-4a7b-9c2a-8b1f2e3a4c5d",
+    "anchorTitle": "Castelo de Sao Jorge Guided Sunset Tour",
+    "radiusKm": 2.0,
+    "proximityApplied": true,
+    "transitBufferMinutes": 30,
+    "transitBufferApplied": true
+  },
+  "parsedPreferences": {
+    "explicitFields": ["anchor_keyword", "anchor_time", "budget_ceiling", "category", "currency", "dietary_tags"],
+    "extractedCategory": "dinner",
+    "extractedBudgetCeiling": "25.00",
+    "extractedCurrency": "EUR",
+    "currencyExplicitlySpecified": true,
+    "unsupportedCurrencyDetected": null,
+    "unsupportedCurrencyAmount": null,
+    "extractedDietaryTags": ["vegetarian"],
+    "extractedStartTime": null,
+    "extractedEndTime": null,
+    "timeOfDayHint": null,
+    "extractedRadiusKm": null,
+    "anchorTimeHint": "17:00",
+    "anchorKeywordHint": "tour",
+    "needsClarification": false,
+    "clarificationReason": null
+  },
+  "rejectedCount": 15,
+  "rejectionHighlights": [
+    {
+      "venueId": "v_3396",
+      "venueName": "Belcanto Michelin Tasting Room",
+      "reasonCodes": ["BUDGET_CEILING_EXCEEDED"],
+      "messages": ["Venue price (165.00) exceeds effective budget ceiling (25.00)."]
+    }
+  ],
+  "needsClarification": false,
+  "clarificationReason": null,
+  "providerUsed": "deterministic",
+  "fallbackUsed": false,
+  "fallbackReason": null,
+  "messageId": "1a2b3c4d-5e6f-4789-abcd-0123456789ef",
+  "generatedAt": "2026-11-18T17:22:10Z",
+  "latencyMs": 3.412
 }
 ```
 
-**Response `200 OK`:**
-```json
-{
-  "answer": "Taberna da Rua is a 6-minute walk from your 5 PM tour, has a vegetarian option, and runs about $22 per person.",
-  "suggestedVenueId": "v_3391",
-  "sourceEvents": ["venue_3391"],
-  "generatedAt": "2026-09-18T10:24:47Z"
-}
-```
+**Validation & Error Responses (`POST /api/v1/trips/{trip_id}/ai/ask`):**
+
+| HTTP Status | Error Code | Trigger Condition |
+| :--- | :--- | :--- |
+| `401 Unauthorized` | `MISSING_TOKEN` / `INVALID_TOKEN` | Missing, malformed, or expired Bearer JWT. |
+| `403 Forbidden` | `NOT_A_TRIP_MEMBER` | Authenticated user does not belong to `{trip_id}`. |
+| `403 Forbidden` | `USER_IDENTITY_MISMATCH` / `TRIP_IDENTITY_MISMATCH` | Payload `userId` or `tripId` conflicts with authenticated user or target `{trip_id}`. |
+| `404 Not Found` | `TRIP_NOT_FOUND` | `{trip_id}` does not exist. |
+| `404 Not Found` | `ANCHOR_ITEM_NOT_FOUND` | `anchorItemId` does not exist within `{trip_id}` (including items belonging to another trip). |
+| `422 Unprocessable Entity` | Pydantic Validation Error | Blank `question`, non-positive `budgetCeilingOverride`, unsupported explicit `currency` (non-`EUR`), unsupported `category`/`dietaryTags`, `radiusKm <= 0` or `> 50`, or `requestedEndTime <= requestedStartTime`. |
+| `200 OK` (`needsClarification: true`) | N/A | Unsupported foreign currency detected in natural-language text (e.g., USD `$`, INR `₹`, GBP `£`, JPY `¥`), non-positive NL budget, reversed NL time window, or ambiguous/under-specified question (`"help"`, `"any ideas?"`). Returns `suggestedVenueId: null`, `recommendations: []`. |
+| `200 OK` (Zero Eligible Venues) | N/A | Hard constraints eliminate all venues in the destination. Returns `suggestedVenueId: null`, `recommendations: []`, `sourceEvents: []`, `rejectedCount > 0`, and deterministic constraint exclusion summary without invoking an LLM. |
 
 ---
 
@@ -214,6 +327,7 @@ Submits a traveler's natural-language, constraint-bound question to the AI Conci
 | `GET /api/v1/trips/{trip_id}/budget` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404` | Returns 100%-accurate `Decimal` budget reconciliation: `totalBudget`, `totalScheduledExpenditure`, non-negative `remainingGroupBudget`, `groupOverBudgetAmount`, `allocationMethod`, per-participant allocations & headroom, and per-item breakdowns. |
 | `POST /api/v1/trips/{trip_id}/budget/records` | Trip `planner`, `leader`, `admin` | `201 Created`, `400 INVALID_SPLIT_WEIGHT` / `NEGATIVE_CUSTOM_ALLOCATION` / `CUSTOM_SPLIT_SUM_MISMATCH`, `403` | Persists an explicit `even`, `weighted`, or `custom` `BudgetRecord` + `BudgetSplit` allocation and broadcasts any resulting `trip.board.conflict` deltas. |
 | `GET /api/v1/trips/{trip_id}/conflicts` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404` | Evaluates and returns deduplicated `activeConflicts` (`overlap` and `budgetBreach`), `resolvedConflicts` history, and measured `detectionLatencyMs`. |
+| `POST /api/v1/trips/{trip_id}/ai/ask` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404`, `422` | Runs the deterministic RAG + hard-constraint + 40/30/30 ranking + grounded synthesis pipeline, persists `ChatMessage(msg_type="ai_answer")`, and broadcasts `trip.ai.suggestion` to connected Trip Room clients after commit. |
 | `GET /api/v1/trips/{trip_id}/items/{item_id}/vote` | Trip Member (`viewer`+) | `200 OK`, `403`, `404` | Returns current or resolved contested-slot vote tally and voters. |
 | `POST /api/v1/trips/{trip_id}/items/{item_id}/vote/open` | Trip `leader` or `admin` | `200 OK`, `403`, `409 INVALID_VOTE_STATE_TRANSITION` | Transitions item `drafting -> voting`, sets candidate venues & expiration, and broadcasts `trip.vote.open`. |
 | `POST /api/v1/trips/{trip_id}/items/{item_id}/vote/cast` | Trip `planner`, `leader`, `admin` | `200 OK`, `403`, `409 DUPLICATE_VOTE` / `VOTE_NOT_OPEN` / `VOTE_ALREADY_RESOLVED` | Records a single vote per participant in `item_votes` and broadcasts `trip.vote.cast` with updated tally. |
@@ -266,4 +380,53 @@ Every outbound WebSocket event frame includes:
 | `trip.vote.open` | Bidirectional | `leader` / `admin` | Opens a contested-slot vote (`drafting -> voting`) and broadcasts candidate venues & expiration. |
 | `trip.vote.cast` | Bidirectional | `planner`+ | Persists single participant vote in `item_votes` and broadcasts live `tally` and `totalVotes`. |
 | `trip.vote.resolved` | Bidirectional | `leader` / `admin` | Tallies votes, applies `winningVenueId` to the board item, transitions item to `locked`, and broadcasts resolution. |
-| `trip.error` | Server → Client | Any | Returned to sender on unknown event types (`UNKNOWN_EVENT_TYPE`), validation errors (`VALIDATION_ERROR`), duplicate votes (`DUPLICATE_VOTE`), or unauthorized actions (`INSUFFICIENT_ROOM_PERMISSIONS`). |
+| `trip.ai.ask` | Client → Server | `viewer`+ | Validates `payload` against `AIConciergeAskRequest`, derives `(user, tripId)` exclusively from the authenticated socket (rejecting spoofed `userId`/`tripId`), deduplicates by `eventId`/`clientRequestId`, and executes `ask_trip_concierge()` in a tracked non-blocking `asyncio.Task`. |
+| `trip.ai.suggestion` | Server → Client | `viewer`+ | Broadcast to all authorized members of `{trip_id}` strictly **after** `ChatMessage(msg_type="ai_answer")` is committed. Carries `askedByUserId`, `askedByDisplayName`, `question`, `answer`, `suggestedVenueId`, `recommendedVenueIds`, `recommendations`, `sourceEvents`, `sources`, `constraintsApplied`, `parsedPreferences`, `rejectedCount`, `rejectionHighlights`, `needsClarification`, `providerUsed`, `fallbackUsed`, `fallbackReason`, `messageId`, `generatedAt`, and `latencyMs`. |
+| `trip.error` | Server → Client | Any | Sent directly to the requesting socket without disconnecting it on invalid JSON (`INVALID_JSON`), unknown events (`UNKNOWN_EVENT_TYPE`), payload validation errors (`VALIDATION_ERROR`), identity spoofing (`USER_IDENTITY_MISMATCH`, `TRIP_IDENTITY_MISMATCH`), cross-trip/missing anchor (`ANCHOR_ITEM_NOT_FOUND`), duplicate votes (`DUPLICATE_VOTE`), unauthorized actions (`INSUFFICIENT_ROOM_PERMISSIONS`), or internal errors (`AI_CONCIERGE_ERROR`, `INTERNAL_SERVER_ERROR` — sanitized with zero stack traces or secrets). |
+
+### AI Concierge WebSocket Semantics (`trip.ai.ask` → `trip.ai.suggestion`)
+
+1. **Shared Service & Consistency**: Both `POST /api/v1/trips/{trip_id}/ai/ask` and WebSocket `trip.ai.ask` invoke the exact same `ask_trip_concierge()` service and emit the exact same `trip.ai.suggestion` broadcast payload (`build_ai_suggestion_ws_payload()`).
+2. **Persistence-Before-Broadcast**: `ask_trip_concierge()` commits the `ChatMessage(msg_type="ai_answer")` row to the database and populates `messageId` **before** `ws_manager.broadcast_to_room()` is called. If persistence or validation fails, no `trip.ai.suggestion` event is broadcast; only a personal `trip.error` frame is sent to the requester.
+3. **Deduplication & Non-Blocking Processing**: Duplicate `trip.ai.ask` frames carrying the same `eventId` (or `payload.clientRequestId`) for the same `(trip_id, user_id)` are suppressed via `ws_manager.check_and_record_request()` so only one DB row and one broadcast are emitted. If processing fails before commit, `ws_manager.unrecord_request()` releases the key for safe retries. Execution runs inside a tracked per-connection `asyncio.Task` so unrelated room events (`trip.sync.ping`, chat, board updates, voting) are never blocked during external LLM synthesis; pending tasks are cleanly cancelled on socket disconnect.
+
+**Incoming `trip.ai.ask` Example:**
+```json
+{
+  "event": "trip.ai.ask",
+  "eventId": "evt_ai_req_001",
+  "payload": {
+    "question": "Suggest a dinner spot near our 5 PM tour under €25/person",
+    "anchorItemId": "9f84b2c1-3d1e-4a7b-9c2a-8b1f2e3a4c5d"
+  }
+}
+```
+
+**Outgoing `trip.ai.suggestion` Envelope Example:**
+```json
+{
+  "event": "trip.ai.suggestion",
+  "eventId": "evt_7f4c9a12b3d84e51",
+  "sequence": 15,
+  "tripId": "tr_44210",
+  "timestamp": "2026-11-18T17:22:10.123456+00:00",
+  "ts": 1795022530123,
+  "payload": {
+    "askedByUserId": "u_501",
+    "askedByDisplayName": "Sofia Leader",
+    "question": "Suggest a dinner spot near our 5 PM tour under €25/person",
+    "answer": "Top grounded recommendation in Lisbon, Portugal: ...",
+    "suggestedVenueId": "v_3392",
+    "recommendedVenueIds": ["v_3392", "v_3391"],
+    "sourceEvents": ["venue_3392", "venue_3391"],
+    "recommendations": [ /* AIConciergeRecommendationSchema[] */ ],
+    "sources": [ /* AIConciergeSourceSchema[] */ ],
+    "constraintsApplied": { /* AIConciergeConstraintSummarySchema */ },
+    "providerUsed": "deterministic",
+    "fallbackUsed": false,
+    "messageId": "1a2b3c4d-5e6f-4789-abcd-0123456789ef",
+    "generatedAt": "2026-11-18T17:22:10Z",
+    "latencyMs": 3.241
+  }
+}
+```

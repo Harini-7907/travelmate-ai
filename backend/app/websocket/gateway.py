@@ -1,15 +1,23 @@
+import asyncio
+import logging
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from app.ai_engine.concierge.llm_provider import BaseConciergeSynthesizer
+from app.ai_engine.concierge.service import (
+    ask_trip_concierge,
+    build_ai_suggestion_ws_payload,
+)
 from app.ai_engine.conflict_detection import (
     broadcast_conflict_deltas,
     evaluate_and_sync_trip_conflicts,
 )
 from app.api.deps import verify_trip_room_access
+from app.api.v1.concierge import get_active_concierge_synthesizer
 from app.core.exceptions import (
     AppException,
     AuthenticationException,
@@ -32,6 +40,7 @@ from app.schemas.collaboration import (
     VoteOpenRequest,
     VoteResolveRequest,
 )
+from app.schemas.concierge import AIConciergeAskRequest
 from app.services.collaboration_service import (
     cast_item_vote,
     create_board_item,
@@ -46,6 +55,7 @@ from app.services.collaboration_service import (
 )
 from app.websocket.manager import ws_manager
 
+logger = logging.getLogger(__name__)
 ws_router = APIRouter(tags=["WebSocket Sync Gateway"])
 
 # Standard custom WebSocket close codes
@@ -107,12 +117,97 @@ def _authenticate_websocket(
     return user, effective_role, trip
 
 
+async def _execute_ws_ai_ask(
+    *,
+    websocket: WebSocket,
+    trip_id: str,
+    user: User,
+    db: Session,
+    request_payload: AIConciergeAskRequest,
+    synthesizer: BaseConciergeSynthesizer,
+    dedup_request_id: Optional[str],
+) -> None:
+    """Run grounded AI Concierge synthesis asynchronously without blocking other room events.
+
+    Guarantees:
+    - Uses authenticated socket identity (`user`) and `trip_id` exclusively.
+    - Commits `ChatMessage(msg_type="ai_answer")` BEFORE broadcasting `trip.ai.suggestion`.
+    - Never broadcasts partial/fabricated suggestions on failure.
+    - Emits safe `trip.error` without leaking stack traces or disconnecting the socket.
+    """
+    try:
+        ai_response = await ask_trip_concierge(
+            db=db,
+            trip_id=trip_id,
+            current_user=user,
+            request=request_payload,
+            synthesizer=synthesizer,
+            persist_message=True,
+        )
+        # Broadcast ONLY after successful database persistence inside ask_trip_concierge()
+        if ai_response.message_id is None:
+            raise AppException(
+                message="AI Concierge answer was not persisted.",
+                error_code="AI_PERSISTENCE_FAILED",
+                status_code=500,
+            )
+        await ws_manager.broadcast_to_room(
+            trip_id=trip_id,
+            event_name="trip.ai.suggestion",
+            payload=build_ai_suggestion_ws_payload(
+                ai_response,
+                asked_by_user_id=user.id,
+                asked_by_display_name=user.display_name,
+                question=request_payload.question,
+            ),
+        )
+    except asyncio.CancelledError:
+        ws_manager.unrecord_request(trip_id, user.id, dedup_request_id)
+        raise
+    except AppException as exc:
+        db.rollback()
+        ws_manager.unrecord_request(trip_id, user.id, dedup_request_id)
+        try:
+            await ws_manager.send_personal_event(
+                websocket,
+                trip_id,
+                "trip.error",
+                {
+                    "code": exc.error_code,
+                    "message": exc.message,
+                    "details": exc.details,
+                },
+            )
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+    except Exception:
+        db.rollback()
+        ws_manager.unrecord_request(trip_id, user.id, dedup_request_id)
+        logger.exception(
+            "Unexpected error executing WebSocket trip.ai.ask for trip_id=%s", trip_id
+        )
+        try:
+            await ws_manager.send_personal_event(
+                websocket,
+                trip_id,
+                "trip.error",
+                {
+                    "code": "AI_CONCIERGE_ERROR",
+                    "message": "Unable to complete AI Concierge request.",
+                },
+            )
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+
+
 async def _handle_incoming_ws_event(
     websocket: WebSocket,
     trip_id: str,
     user: User,
     db: Session,
     message: Dict[str, Any],
+    synthesizer: Optional[BaseConciergeSynthesizer] = None,
+    pending_tasks: Optional[Set[asyncio.Task[Any]]] = None,
 ) -> None:
     """Validate, execute, commit, and broadcast an incoming WebSocket event frame."""
     if not isinstance(message, dict):
@@ -384,6 +479,43 @@ async def _handle_incoming_ws_event(
         )
         return
 
+    # 11. Grounded AI Concierge Real-Time Ask -> Broadcast Suggestion (PRD Section 7.3.4)
+    if event_name == "trip.ai.ask":
+        req_ai = AIConciergeAskRequest.model_validate(payload)
+
+        # Reject payload attempts to spoof authenticated user or trip identity immediately
+        if req_ai.user_id is not None and req_ai.user_id.strip() != user.id:
+            raise PermissionDeniedException(
+                message="Event payload 'userId' does not match the authenticated socket user.",
+                error_code="USER_IDENTITY_MISMATCH",
+            )
+        if req_ai.trip_id is not None and req_ai.trip_id.strip() != trip_id:
+            raise PermissionDeniedException(
+                message="Event payload 'tripId' does not match the connected trip room.",
+                error_code="TRIP_IDENTITY_MISMATCH",
+            )
+
+        dedup_id = str(client_event_id).strip() if client_event_id else None
+        if dedup_id and ws_manager.check_and_record_request(trip_id, user.id, dedup_id):
+            return
+
+        active_synth = synthesizer or get_active_concierge_synthesizer()
+        task = asyncio.create_task(
+            _execute_ws_ai_ask(
+                websocket=websocket,
+                trip_id=trip_id,
+                user=user,
+                db=db,
+                request_payload=req_ai,
+                synthesizer=active_synth,
+                dedup_request_id=dedup_id,
+            )
+        )
+        if pending_tasks is not None:
+            pending_tasks.add(task)
+            task.add_done_callback(pending_tasks.discard)
+        return
+
     # Unknown event type
     await ws_manager.send_personal_event(
         websocket,
@@ -402,6 +534,7 @@ async def trip_war_room_websocket(
     websocket: WebSocket,
     trip_id: str,
     db: Session = Depends(get_db),
+    synthesizer: BaseConciergeSynthesizer = Depends(get_active_concierge_synthesizer),
 ) -> None:
     """Real-time collaborative Trip War Room WebSocket endpoint."""
     try:
@@ -468,6 +601,7 @@ async def trip_war_room_websocket(
         )
 
     # 3. Main event loop
+    pending_tasks: Set[asyncio.Task[Any]] = set()
     try:
         while True:
             try:
@@ -491,6 +625,8 @@ async def trip_war_room_websocket(
                     user=user,
                     db=db,
                     message=raw_message,
+                    synthesizer=synthesizer,
+                    pending_tasks=pending_tasks,
                 )
             except ValidationError as exc:
                 db.rollback()
@@ -549,20 +685,28 @@ async def trip_war_room_websocket(
                         "details": exc.details,
                     },
                 )
-            except Exception as exc:
+            except Exception:
                 db.rollback()
+                logger.exception(
+                    "Unexpected error processing WebSocket event for trip_id=%s", trip_id
+                )
                 await ws_manager.send_personal_event(
                     websocket,
                     trip_id,
                     "trip.error",
                     {
                         "code": "INTERNAL_SERVER_ERROR",
-                        "message": f"Unexpected error processing event: {exc}",
+                        "message": "An unexpected error occurred while processing the event.",
                     },
                 )
     except WebSocketDisconnect:
         pass
     finally:
+        if pending_tasks:
+            for task in list(pending_tasks):
+                task.cancel()
+            await asyncio.gather(*list(pending_tasks), return_exceptions=True)
+            pending_tasks.clear()
         went_offline, remaining_conns, _ = ws_manager.disconnect(
             trip_id, websocket, user_id=user.id
         )

@@ -313,6 +313,19 @@ class ConnectionManager:
         seen.add(key)
         return False
 
+    def unrecord_request(
+        self,
+        trip_id: str,
+        user_id: str,
+        request_id: Optional[str],
+    ) -> None:
+        """Remove a recorded request_id if processing failed before commit so safe retries can proceed."""
+        if not request_id:
+            return
+        seen = self._processed_requests.get(trip_id)
+        if seen is not None:
+            seen.discard((user_id, request_id))
+
     def set_vote_candidates(
         self, trip_id: str, item_id: str, candidate_ids: List[str]
     ) -> None:

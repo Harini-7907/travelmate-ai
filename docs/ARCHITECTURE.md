@@ -69,32 +69,60 @@ This separation guarantees that:
 1. High-frequency WebSocket pin/move/vote events (`< 100ms` drift budget) are never blocked by AI inference or schedule evaluation.
 2. Every constraint-matching and conflict-detection rule can be unit-tested deterministically without spinning up WebSocket connections.
 
-### 2.2 Two-Stage Deterministic Constraint + RAG Pipeline
-To guarantee the **100% Constraint Match Validity KPI** (`PRD Section 1.3 & 6.2`), the AI Concierge **never** relies on an LLM or lexical similarity score to enforce numeric, categorical, or spatial rules:
+### 2.2 Seven-Step Grounded AI Concierge Pipeline (`app/ai_engine/concierge/`)
+To guarantee the **100% Constraint Match Validity KPI** (`PRD Section 1.3 & 6.2`), the AI Concierge strictly separates deterministic parsing, retrieval, hard-constraint filtering, weighted ranking, and optional LLM synthesis inside a single shared orchestrator (`ask_trip_concierge()` in `app/ai_engine/concierge/service.py`). **Neither lexical retrieval nor an LLM can ever override hard constraints or decide venue eligibility.**
 
-1. **Step 1 — Lexical Retrieval Baseline (`app/ai_engine/rag/retriever.py`)**:
-   - Computes lexical relevance scores in `[0.0, 1.0]` over the destination's venue catalog using the modular 384-dimensional feature-hashing/TF-IDF vectorizer (`LexicalHashingVectorizer`, implementing `RetrievalVectorProvider`).
-2. **Step 2 — Deterministic Hard-Constraint Filter (`app/ai_engine/constraints/matcher.py`)**:
-   - Evaluates every candidate against all active hard constraints simultaneously and records structured `RejectionReasonDetail` objects (`code`, `constraint`, `message`, `actual`, `required`) for every excluded venue:
+```mermaid
+flowchart LR
+    Q["1. Auth, Anti-Spoofing & Trip Context"] --> P["2. Deterministic NL Parser (EUR-Only)"]
+    P --> A["3. Trip-Scoped Anchor Resolution"]
+    A --> R["4. RAG Lexical Retrieval (384-dim Baseline)"]
+    R --> F["5. Hard-Constraint Filter (Budget, Dietary, Hours, Geo)"]
+    F --> K["6. 40/30/30 Deterministic Ranker"]
+    K --> S["7. Grounded Synthesis + Structured ID Guard -> DB Commit -> Broadcast"]
+```
+
+1. **Step 1 — Authorization, Anti-Spoofing & Trip Context**:
+   - Enforces Trip Room membership (`verify_trip_room_access(..., UserRole.VIEWER)`) on every REST and WebSocket call.
+   - Derives user and trip identity exclusively from the verified JWT / authenticated socket; rejects payload `userId` or `tripId` overrides with `403 USER_IDENTITY_MISMATCH` / `TRIP_IDENTITY_MISMATCH`.
+2. **Step 2 — Deterministic NL Preference Parser & EUR-Only Currency Safety (`parser.py`)**:
+   - Deterministically extracts explicit category, EUR budget ceiling (`Decimal` with `ROUND_HALF_UP`), dietary tags, explicit clock windows, proximity radius, and anchor references (`near our 5 PM tour`) without inventing missing values.
+   - Distinguishes explicitly parsed fields (`explicitFields`) from defaults (`currencyExplicitlySpecified`).
+   - Preserves the dataset's `EUR` currency strictly: foreign currencies (`USD`/`$`, `INR`/`₹`/`Rs.`, `GBP`/`£`, `JPY`/`¥`, `CAD`, `AUD`, `CHF`) are **never** silently treated as `EUR`; they return `needsClarification: true` (or `422` on explicit request `currency`) explaining the EUR-only limitation. Vague prompts (`"help"`, `"any ideas?"`) also return a clarification response instead of guessing.
+3. **Step 3 — Cross-Trip-Isolated Anchor Resolution**:
+   - Explicit `anchorItemId` is queried with `ItineraryItem.id == anchor_item_id AND ItineraryItem.trip_id == trip_id`; items from another trip return `404 ANCHOR_ITEM_NOT_FOUND` with zero coordinate/schedule leakage.
+   - Natural-language anchor cues (`near our 5 PM tour`) match strictly against the current trip's pinned `ItineraryItem`s.
+4. **Step 4 — Lexical RAG Retrieval Baseline (`app/ai_engine/rag/retriever.py`)**:
+   - Computes lexical relevance scores in `[0.0, 1.0]` over the destination catalog (`Lisbon, Portugal`, 20 venues) using the modular 384-dimensional feature-hashing/TF-IDF vectorizer (`LexicalHashingVectorizer`, implementing `RetrievalVectorProvider`). This is an explicit lexical baseline designed for drop-in replacement by future neural embedding providers.
+5. **Step 5 — Deterministic Hard-Constraint Filter (`app/ai_engine/constraints/matcher.py`)**:
+   - Aggregates constraints across **all** active trip members (`TripMembership` + `User`) and request/parsed overrides using exact `Decimal` monetary comparisons, recording structured `RejectionReasonDetail` objects (`code`, `constraint`, `message`, `actual`, `required`) for every excluded venue:
      - **Category (`CATEGORY_MISMATCH`)**: Matches requested category when specified.
-     - **Budget (`BUDGET_CEILING_EXCEEDED`, `MISSING_VENUE_PRICE`)**: Enforces `venue.price_per_person <= min(explicit_override, participant_ceilings, group_per_person_ceiling)`.
-     - **Dietary Compatibility (`MISSING_DIETARY_TAGS`)**: Aggregates `dietary_tags` across **all** participating trip members; requires `required_group_tags.issubset(venue.dietary_tags)`. Zero-tag venues are automatically disqualified whenever any participant has a dietary restriction.
+     - **Budget (`BUDGET_CEILING_EXCEEDED`, `MISSING_VENUE_PRICE`)**: Enforces `venue.price_per_person <= min(explicit_override, participant_ceilings, group_per_person_ceiling)` in `EUR` (`Decimal`), computing `group_per_person_ceiling = trip.total_budget / member_count` so a tight group budget is never masked by `User.budget_ceiling`'s default `€500.00`.
+     - **Dietary Compatibility (`MISSING_DIETARY_TAGS`)**: Requires `required_group_tags.issubset(venue.dietary_tags)` across every active member. Zero-tag venues are automatically disqualified whenever any participant has a dietary restriction.
      - **Operating Hours (`OUTSIDE_OPERATING_HOURS`, `MISSING_OPERATING_HOURS`)**: Verifies `[requested_start - transit_buffer, requested_end + transit_buffer]` fits within `[hours_open, hours_close]`, including overnight windows (`hours_close <= hours_open`).
      - **Geographic Proximity (`OUTSIDE_PROXIMITY_RADIUS`, `MISSING_VENUE_COORDINATES`, `MISSING_ANCHOR_COORDINATES`)**: Computes Haversine distance from anchor coordinates and requires `distance_km <= radius_km` (default `2.0 km`).
-3. **Step 3 — Deterministic 40/30/30 Weighted Ranking (`app/ai_engine/constraints/ranker.py`)**:
-   - Scores **only** eligible venues that passed Step 2 using the exact PRD formula:
+6. **Step 6 — Deterministic 40/30/30 Weighted Ranking (`app/ai_engine/constraints/ranker.py`)**:
+   - Scores **only** eligible venues that passed Step 5 using the exact PRD formula:
      $$\text{Score} = 0.40 \times S_{\text{proximity}} + 0.30 \times S_{\text{rating}} + 0.30 \times S_{\text{headroom}}$$
    - Component scores are normalized to `[0.0, 1.0]`:
      - $S_{\text{proximity}} = \text{clamp}(1.0 - d_{\text{km}} / R_{\text{km}}, 0, 1)$ (or $1.0$ if unanchored; $0.0$ if coordinates are missing).
      - $S_{\text{rating}} = \text{clamp}(\text{rating} / 5.0, 0, 1)$ ($0.0$ if rating is missing).
      - $S_{\text{headroom}} = \text{clamp}((\text{ceiling} - \text{price}) / \text{ceiling}, 0, 1)$ ($0.0$ if ceiling is zero or missing).
-   - **Deterministic Tie-Breaking**: Ties break by higher `final_score`, higher `proximity_score`, higher `rating_score`, higher `budget_headroom_score`, lower `price_per_person`, higher `lexical_relevance`, and ascending `venueId`.
-4. **Step 4 — Grounded RAG Generation**:
-   - Passes **only** the verified, ranked candidate records into the synthesis layer, attaching explicit `suggestedVenueId` and `sourceEvents` citations (`["venue_3391"]`). If zero candidates survive Step 2, the engine returns a polite, grounded explanation and structured rejection reasons without calling the generator or inventing a venue.
+   - **Deterministic Tie-Breaking**: Higher `final_score`, higher `proximity_score`, higher `rating_score`, higher `budget_headroom_score`, lower `price_per_person`, higher `lexical_relevance`, and ascending `venueId`.
+7. **Step 7 — Optional LLM Provider, Structured Hallucination Validation & Persistence-Before-Broadcast (`llm_provider.py`, `service.py`)**:
+   - **Zero-Result Short-Circuit**: When 0 venues survive Step 5, returns a clear deterministic explanation summarizing active constraints and exclusion counts without calling an LLM.
+   - **Optional Hosted LLM & Deterministic Fallback**: `LLM_API_KEY` is strictly optional and environment-driven (`LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL_NAME`, `LLM_TIMEOUT_SECONDS`). When unset—or on timeout, HTTP error, non-2xx status, or malformed JSON—the service automatically uses `DeterministicGroundedSynthesizer` (`fallbackUsed: true`) with secret redaction ensuring `LLM_API_KEY` and `Bearer` headers never appear in logs or responses.
+   - **Multi-Layer Structured Hallucination Guard (`validate_structured_llm_output()`)**:
+     - The LLM receives *only* post-constraint `eligibleCandidates` (never rejected venues) and must output strict JSON: `{"answer", "suggestedVenueId", "recommendedVenueIds"}`.
+     - **Primary Guard**: Validates every ID in `recommendedVenueIds` and `suggestedVenueId` against the deterministic `eligible_candidates` set—immediately rejecting unknown, fabricated, duplicate, or rejected venue IDs.
+     - **Secondary Prose Guard**: Scans `answer` for unapproved `v_*` / `venue_*` tokens, rejected catalog venue names, missing grounding mentions, and fabricated proper-noun venue names in bold or recommendation clauses.
+     - **Service-Layer Eligibility Invariant**: Even if a custom synthesizer returns unapproved IDs, `ask_trip_concierge()` discards it and falls back to deterministic synthesis, always preserving exact 40/30/30 ordering for `recommendations` and `sources`.
+   - **Shared REST & WebSocket Persistence-Before-Broadcast**: Both `POST /api/v1/trips/{trip_id}/ai/ask` and WebSocket `trip.ai.ask` call `ask_trip_concierge()`, which commits a `ChatMessage(msg_type="ai_answer", metadata={suggestedVenueId, recommendedVenueIds, sourceEvents, constraintsApplied, rejectedCount, providerUsed, fallbackUsed, latencyMs, ...})` **before** `ws_manager.broadcast_to_room(..., "trip.ai.suggestion", ...)` executes. WebSocket AI requests execute inside tracked per-connection `asyncio.Task`s so slow LLM I/O never blocks unrelated room events, and pending tasks are cancelled cleanly on socket disconnect.
 
-### 2.3 Lock-Free Optimistic Concurrency & In-Memory Room State
-- Each active Trip Room maintains its authoritative board state in PostgreSQL (with `ConnectionManager` tracking monotonic room event `sequence` numbers and a bounded recent-event buffer) and uses an incrementing `position_version` integer on every `ItineraryItem`.
+### 2.3 Lock-Free Optimistic Concurrency, In-Memory Room State & Future Redis Pub/Sub Scaling
+- Each active Trip Room maintains its authoritative board, chat, AI answer, and conflict state in PostgreSQL (with `ConnectionManager` tracking monotonic room event `sequence` numbers, per-room `eventId`/`clientRequestId` deduplication, and a bounded recent-event buffer) and uses an incrementing `position_version` integer on every `ItineraryItem`.
 - Concurrent moves or edits to the same item with a stale `expectedVersion` fail immediately (`409 STALE_ITEM_VERSION` on REST or `trip.board.conflict` with `conflictType="versionConflict"` over WebSockets), returning `currentVersion` and the authoritative `currentItem` state so the losing client reconciles deterministically.
+- **Current Single-Node Limitation & Future Redis Pub/Sub Requirement**: `ConnectionManager` currently stores active WebSocket room sockets, single-use WS tickets, presence maps, monotonic event sequences, and request deduplication sets in process memory. This supports single-worker deployments cleanly, but horizontal scaling across multiple FastAPI workers/pods requires replacing in-memory room state with **Redis Pub/Sub** (cross-worker fan-out), Redis TTL keys (shared single-use tickets and bounded request deduplication), and Redis-backed sequence counters.
 
 ### 2.5 WebSocket Ticket Handshake, Multi-Tab Presence & Reconnection Protocol
 1. **Single-Use Ticket Authentication**: Clients call `POST /api/v1/trips/{trip_id}/ws-ticket` with their `Bearer` access token to obtain a 60-second single-use ticket (`wst_...`) and connect to `/api/v1/ws/trips/{trip_id}?ticket=wst_...` without exposing long-lived JWTs in URLs or server logs.
@@ -136,13 +164,14 @@ travelmate-ai/
 │   │   ├── services/               # Trip, BoardStateMachine, Budget, Vote, Analytics services
 │   │   ├── websocket/              # Native FastAPI WebSocket ConnectionManager & event gateway
 │   │   ├── ai_engine/
-│   │   │   ├── rag/                # Dataset ingestion, embeddings, pgvector retrieval
-│   │   │   ├── concierge/          # Grounded Q&A synthesis & citation formatter
+│   │   │   ├── rag/                # Dataset ingestion & 384-dim lexical retrieval baseline
+│   │   │   ├── concierge/          # NL parser (EUR-only), LLM provider + grounding guard, shared service
 │   │   │   ├── constraints/        # Hard constraint matcher & 40/30/30 candidate ranker
 │   │   │   ├── conflict_detection/ # Real-time schedule overlap & budget breach detector
 │   │   │   └── recommendations/    # Hybrid content + collaborative filtering engine
 │   │   ├── utils/                  # Geo distance, Decimal rounding, time window helpers
 │   │   └── main.py                 # FastAPI application entry point & lifespan hooks
+│   ├── scripts/                    # Reproducible performance benchmark scripts
 │   ├── tests/                      # Pytest suite (health, unit, integration, performance)
 │   ├── Dockerfile
 │   └── requirements.txt

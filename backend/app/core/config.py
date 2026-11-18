@@ -45,7 +45,11 @@ class Settings(BaseSettings):
     # AI Concierge & RAG Constraints
     LLM_PROVIDER: str = "openai_compatible"
     LLM_API_KEY: str = ""
+    LLM_BASE_URL: str = "https://api.openai.com/v1"
     LLM_MODEL_NAME: str = "gpt-4o-mini"
+    LLM_TIMEOUT_SECONDS: float = 12.0
+    AI_CONCIERGE_MAX_CANDIDATES: int = 5
+    AI_CONCIERGE_DEFAULT_CURRENCY: str = "EUR"
     EMBEDDING_DIMENSION: int = 384
     DEFAULT_PROXIMITY_RADIUS_KM: float = 2.0
     DEFAULT_TRANSIT_BUFFER_MINUTES: int = 30
