@@ -7,6 +7,14 @@ from app.services.auth_service import (
     register_user,
     update_user_role,
 )
+from app.services.budget_service import (
+    allocate_custom_split,
+    allocate_even_split,
+    allocate_weighted_split,
+    calculate_trip_budget_summary,
+    quantize_currency,
+    record_budget_allocation,
+)
 from app.services.trip_service import (
     create_or_regenerate_invitation,
     create_trip,
@@ -42,4 +50,10 @@ __all__ = [
     "list_trip_members",
     "update_trip_member",
     "remove_trip_member",
+    "quantize_currency",
+    "allocate_even_split",
+    "allocate_weighted_split",
+    "allocate_custom_split",
+    "record_budget_allocation",
+    "calculate_trip_budget_summary",
 ]

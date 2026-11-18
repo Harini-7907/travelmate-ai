@@ -3,11 +3,23 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
+from app.ai_engine.conflict_detection import (
+    TripConflictsResponse,
+    broadcast_conflict_deltas,
+    evaluate_and_sync_trip_conflicts,
+    get_trip_conflicts_report,
+)
 from app.api.deps import get_current_user, require_roles, verify_trip_room_access
 from app.core.security import UserRole
 from app.database.session import get_db
 from app.models.trip import Trip
 from app.models.user import User
+from app.services.budget_service import (
+    CustomBudgetSplitInput,
+    TripBudgetSummaryResponse,
+    calculate_trip_budget_summary,
+    record_budget_allocation,
+)
 from app.schemas.collaboration import (
     BoardListResponse,
     ChatHistoryResponse,
@@ -196,6 +208,8 @@ async def create_board_item_endpoint(
                 **item_resp.model_dump(by_alias=True, mode="json"),
             },
         )
+        conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+        await broadcast_conflict_deltas(conflict_sync)
     return item_resp
 
 
@@ -221,6 +235,8 @@ async def update_board_item_endpoint(
             **item_resp.model_dump(by_alias=True, mode="json"),
         },
     )
+    conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+    await broadcast_conflict_deltas(conflict_sync)
     return item_resp
 
 
@@ -246,6 +262,8 @@ async def move_board_item_endpoint(
             **item_resp.model_dump(by_alias=True, mode="json"),
         },
     )
+    conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+    await broadcast_conflict_deltas(conflict_sync)
     return item_resp
 
 
@@ -272,6 +290,8 @@ async def delete_board_item_endpoint(
             **deleted_info,
         },
     )
+    conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+    await broadcast_conflict_deltas(conflict_sync)
     return {"status": "deleted", "itemId": item_id, "tripId": trip_id}
 
 
@@ -297,7 +317,58 @@ async def lock_board_item_endpoint(
             **item_resp.model_dump(by_alias=True, mode="json"),
         },
     )
+    conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+    await broadcast_conflict_deltas(conflict_sync)
     return item_resp
+
+
+# =============================================================================
+# Deterministic Budget Reconciliation & Proactive Conflict Endpoints
+# =============================================================================
+@router.get(
+    "/trips/{trip_id}/budget",
+    response_model=TripBudgetSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get 100%-accurate Decimal budget splits, running totals, and personal/group headroom",
+)
+def get_trip_budget_endpoint(
+    trip_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TripBudgetSummaryResponse:
+    return calculate_trip_budget_summary(db, trip_id, current_user=current_user)
+
+
+@router.post(
+    "/trips/{trip_id}/budget/records",
+    response_model=TripBudgetSummaryResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Record an explicit even, weighted, or custom budget allocation (Planner+)",
+)
+async def create_budget_record_endpoint(
+    trip_id: str,
+    payload: CustomBudgetSplitInput,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TripBudgetSummaryResponse:
+    record_budget_allocation(db, trip_id, current_user, payload)
+    conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+    await broadcast_conflict_deltas(conflict_sync)
+    return calculate_trip_budget_summary(db, trip_id, current_user=current_user)
+
+
+@router.get(
+    "/trips/{trip_id}/conflicts",
+    response_model=TripConflictsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get active schedule overlaps, budget breaches, and resolved conflict history",
+)
+def get_trip_conflicts_endpoint(
+    trip_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TripConflictsResponse:
+    return get_trip_conflicts_report(db, trip_id, current_user)
 
 
 # =============================================================================

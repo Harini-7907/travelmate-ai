@@ -5,6 +5,10 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from app.ai_engine.conflict_detection import (
+    broadcast_conflict_deltas,
+    evaluate_and_sync_trip_conflicts,
+)
 from app.api.deps import verify_trip_room_access
 from app.core.exceptions import (
     AppException,
@@ -202,6 +206,8 @@ async def _handle_incoming_ws_event(
                     **item_resp.model_dump(by_alias=True, mode="json"),
                 },
             )
+            conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+            await broadcast_conflict_deltas(conflict_sync)
         return
 
     # 5. Collaborative Board Item Edit / Update
@@ -227,6 +233,8 @@ async def _handle_incoming_ws_event(
                 **item_resp.model_dump(by_alias=True, mode="json"),
             },
         )
+        conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+        await broadcast_conflict_deltas(conflict_sync)
         return
 
     # 6. Collaborative Board Item Move
@@ -247,6 +255,8 @@ async def _handle_incoming_ws_event(
                 **item_resp.model_dump(by_alias=True, mode="json"),
             },
         )
+        conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+        await broadcast_conflict_deltas(conflict_sync)
         return
 
     # 7. Collaborative Board Item Delete
@@ -269,6 +279,8 @@ async def _handle_incoming_ws_event(
                 **deleted_info,
             },
         )
+        conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+        await broadcast_conflict_deltas(conflict_sync)
         return
 
     # 8. Collaborative Board Item Lock / Unlock
@@ -297,6 +309,8 @@ async def _handle_incoming_ws_event(
                 **item_resp.model_dump(by_alias=True, mode="json"),
             },
         )
+        conflict_sync = evaluate_and_sync_trip_conflicts(db, trip_id)
+        await broadcast_conflict_deltas(conflict_sync)
         return
 
     # 9. Real-Time Group Chat Message

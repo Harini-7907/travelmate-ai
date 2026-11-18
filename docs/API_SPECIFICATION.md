@@ -144,7 +144,20 @@ Returns venue metadata for a destination, optionally filtered by spatial proximi
 
 ---
 
-### 2.5 AI Travel Concierge (`/api/v1/trips/{id}/ai`)
+### 2.5 AI Travel Concierge & Deterministic Constraint Engine (`/api/v1/trips/{id}/ai`)
+
+#### Deterministic Hard-Constraint Rejection Reason Codes
+Every candidate venue excluded by `filter_candidates()` includes structured rejection details (`code`, `constraint`, `message`, `actual`, `required`):
+- `CATEGORY_MISMATCH` (`category`): Venue category does not match requested category.
+- `BUDGET_CEILING_EXCEEDED` / `MISSING_VENUE_PRICE` (`budget`): `price_per_person > effective_budget_ceiling` (where `effective_budget_ceiling` is the minimum across explicit request override, each participating traveler's personal ceiling, and the group ceiling).
+- `MISSING_DIETARY_TAGS` (`dietary`): Venue tags do not contain the full union of active dietary requirements across all participating trip members.
+- `OUTSIDE_OPERATING_HOURS` / `MISSING_OPERATING_HOURS` (`operating_hours`): Venue `[hours_open, hours_close]` does not contain `[requested_start - transit_buffer, requested_end + transit_buffer]`.
+- `OUTSIDE_PROXIMITY_RADIUS` / `MISSING_VENUE_COORDINATES` / `MISSING_ANCHOR_COORDINATES` (`proximity`): Haversine distance from the anchor event exceeds `radiusKm` (default `2.0 km`).
+
+#### Deterministic 40/30/30 Candidate Ranking Formula
+Surviving candidates are scored and ranked by `rank_candidates()`:
+$$\text{Score} = 0.40 \times \text{Proximity} + 0.30 \times \text{Rating} + 0.30 \times \text{BudgetHeadroom}$$
+with component scores normalized to `[0.0, 1.0]` and deterministic tie-breaking (`final_score`, `proximity_score`, `rating_score`, `budget_headroom_score`, lowest `price_per_person`, `lexical_relevance`, ascending `venueId`).
 
 #### `POST /api/v1/trips/{id}/ai/ask` (Mandatory PRD Endpoint — Section 7.3.3)
 Submits a traveler's natural-language, constraint-bound question to the AI Concierge Engine. Filters candidates strictly through hard constraints (budget ceiling, dietary tags, operating hours + 30m transit buffer, and 2 km anchor proximity), ranks via 40% proximity / 30% rating / 30% budget headroom, and generates a grounded answer citing source venue IDs.
@@ -187,6 +200,8 @@ Submits a traveler's natural-language, constraint-bound question to the AI Conci
 | `GET /api/v1/trips/{trip_id}/presence` | Trip Member (`viewer`+) | `200 OK`, `403`, `404` | Returns live room presence roster (`participantCount`, `leaderOnline`, `activeParticipants`) without exposing emails or password hashes. |
 | `GET /api/v1/trips/{trip_id}/sync?lastSequence={n}` | Trip Member (`viewer`+) | `200 OK`, `403`, `404` | Returns `currentSequence`, full `board` items, `recentChat`, `presence`, and `missedEvents` (`sequence > lastSequence`) for reconnection recovery. |
 | `POST /api/v1/venues` | System Admin (`admin` only) | `201 Created`, `401 MISSING_TOKEN`, `403 INSUFFICIENT_PERMISSIONS`, `409 DUPLICATE_VENUE_ID`, `422` | Creates a destination venue record in `venue_metadata` (`admin` role strictly enforced server-side; `viewer`, `planner`, and `leader` are rejected with `403`). |
+| `POST /api/v1/admin/destinations/upload` | System Admin (`admin` only) | `201 Created`, `401`, `403 INSUFFICIENT_PERMISSIONS`, `422 VALIDATION_ERROR` | Validates and idempotently ingests a destination venue dataset (`pricePerPerson > 0`, valid `dietaryTags` vocabulary, `lat/lng` ranges, `hours.open < hours.close`) and computes 384-dim lexical retrieval vectors. |
+| `POST /api/v1/admin/destinations/seed` | System Admin (`admin` only) | `200 OK`, `401`, `403 INSUFFICIENT_PERMISSIONS` | Idempotently seeds the local `data/destinations/lisbon.json` 20-venue catalog into the database. |
 | `GET /api/v1/destinations/{destination}/venues?near={lat,lng}&radiusKm={n}` | Public / Authenticated | `200 OK`, `400 INVALID_COORDINATES` | Lists destination venues with optional Haversine/PostGIS radius filtering (`PRD 7.3.2`). |
 | `GET /api/v1/trips/{trip_id}/items` | Trip Member (`viewer`+) | `200 OK`, `403` | Lists all itinerary items ordered by `(dayIndex, startTime)`. |
 | `POST /api/v1/trips/{trip_id}/items` | Trip `planner`, `leader`, `admin` | `201 Created`, `400 INVALID_DAY_INDEX`, `403`, `404 VENUE_NOT_FOUND` | Adds an itinerary item (`positionVersion=1`), persists to DB, and broadcasts `trip.board.item.created`. |
@@ -196,6 +211,9 @@ Submits a traveler's natural-language, constraint-bound question to the AI Conci
 | `POST /api/v1/trips/{trip_id}/items/{item_id}/lock` | Trip `leader` or `admin` | `200 OK`, `403`, `404`, `409 STALE_ITEM_VERSION` | Locks (`lifecycleStage="locked"`) or unlocks (`"drafting"`) an itinerary item and broadcasts `trip.board.item.updated`. |
 | `GET /api/v1/trips/{trip_id}/chat?limit=50&offset=0` | Trip Member (`viewer`+) | `200 OK`, `403` | Returns paginated persistent chat history ordered chronologically. |
 | `POST /api/v1/trips/{trip_id}/chat` | Unmuted Trip Member (`viewer`+) | `201 Created`, `403 USER_MUTED`, `422` | Validates non-empty message (`1..2000` chars), deduplicates by `clientMessageId`, persists to DB, and broadcasts `trip.chat.message`. |
+| `GET /api/v1/trips/{trip_id}/budget` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404` | Returns 100%-accurate `Decimal` budget reconciliation: `totalBudget`, `totalScheduledExpenditure`, non-negative `remainingGroupBudget`, `groupOverBudgetAmount`, `allocationMethod`, per-participant allocations & headroom, and per-item breakdowns. |
+| `POST /api/v1/trips/{trip_id}/budget/records` | Trip `planner`, `leader`, `admin` | `201 Created`, `400 INVALID_SPLIT_WEIGHT` / `NEGATIVE_CUSTOM_ALLOCATION` / `CUSTOM_SPLIT_SUM_MISMATCH`, `403` | Persists an explicit `even`, `weighted`, or `custom` `BudgetRecord` + `BudgetSplit` allocation and broadcasts any resulting `trip.board.conflict` deltas. |
+| `GET /api/v1/trips/{trip_id}/conflicts` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404` | Evaluates and returns deduplicated `activeConflicts` (`overlap` and `budgetBreach`), `resolvedConflicts` history, and measured `detectionLatencyMs`. |
 | `GET /api/v1/trips/{trip_id}/items/{item_id}/vote` | Trip Member (`viewer`+) | `200 OK`, `403`, `404` | Returns current or resolved contested-slot vote tally and voters. |
 | `POST /api/v1/trips/{trip_id}/items/{item_id}/vote/open` | Trip `leader` or `admin` | `200 OK`, `403`, `409 INVALID_VOTE_STATE_TRANSITION` | Transitions item `drafting -> voting`, sets candidate venues & expiration, and broadcasts `trip.vote.open`. |
 | `POST /api/v1/trips/{trip_id}/items/{item_id}/vote/cast` | Trip `planner`, `leader`, `admin` | `200 OK`, `403`, `409 DUPLICATE_VOTE` / `VOTE_NOT_OPEN` / `VOTE_ALREADY_RESOLVED` | Records a single vote per participant in `item_votes` and broadcasts `trip.vote.cast` with updated tally. |

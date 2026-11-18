@@ -70,16 +70,27 @@ This separation guarantees that:
 2. Every constraint-matching and conflict-detection rule can be unit-tested deterministically without spinning up WebSocket connections.
 
 ### 2.2 Two-Stage Deterministic Constraint + RAG Pipeline
-To guarantee the **100% Constraint Match Validity KPI** (`PRD Section 1.3 & 6.2`), the AI Concierge **never** relies on an LLM alone to enforce numeric or categorical rules:
-1. **Stage 1 — Deterministic Hard Filter (Code + SQL/PostGIS)**:
-   - Filters destination venues by `price_per_person <= budget_ceiling`.
-   - Filters by strict dietary superset (`venue.dietary_tags >= group_required_tags`).
-   - Filters by operating window (`hours_open <= slot_start - 30min_buffer` and `hours_close >= slot_end`).
-   - Filters by PostGIS geospatial distance (`distance(venue, anchor_event) <= radius_km`, default `2.0 km`).
-2. **Stage 2 — Deterministic 40/30/30 Ranking**:
-   - Ranks surviving venues using `0.40 * proximity_score + 0.30 * rating_score + 0.30 * budget_headroom_score`.
-3. **Stage 3 — Grounded RAG Generation**:
-   - Passes **only** the verified, ranked candidate records (and transit/weather context retrieved via `pgvector`) into the synthesis prompt, attaching explicit `suggestedVenueId` and `sourceEvents` citations (`["venue_3391"]`). If zero candidates survive Stage 1, the engine immediately returns a polite, grounded explanation without calling the generator or inventing a venue.
+To guarantee the **100% Constraint Match Validity KPI** (`PRD Section 1.3 & 6.2`), the AI Concierge **never** relies on an LLM or lexical similarity score to enforce numeric, categorical, or spatial rules:
+
+1. **Step 1 — Lexical Retrieval Baseline (`app/ai_engine/rag/retriever.py`)**:
+   - Computes lexical relevance scores in `[0.0, 1.0]` over the destination's venue catalog using the modular 384-dimensional feature-hashing/TF-IDF vectorizer (`LexicalHashingVectorizer`, implementing `RetrievalVectorProvider`).
+2. **Step 2 — Deterministic Hard-Constraint Filter (`app/ai_engine/constraints/matcher.py`)**:
+   - Evaluates every candidate against all active hard constraints simultaneously and records structured `RejectionReasonDetail` objects (`code`, `constraint`, `message`, `actual`, `required`) for every excluded venue:
+     - **Category (`CATEGORY_MISMATCH`)**: Matches requested category when specified.
+     - **Budget (`BUDGET_CEILING_EXCEEDED`, `MISSING_VENUE_PRICE`)**: Enforces `venue.price_per_person <= min(explicit_override, participant_ceilings, group_per_person_ceiling)`.
+     - **Dietary Compatibility (`MISSING_DIETARY_TAGS`)**: Aggregates `dietary_tags` across **all** participating trip members; requires `required_group_tags.issubset(venue.dietary_tags)`. Zero-tag venues are automatically disqualified whenever any participant has a dietary restriction.
+     - **Operating Hours (`OUTSIDE_OPERATING_HOURS`, `MISSING_OPERATING_HOURS`)**: Verifies `[requested_start - transit_buffer, requested_end + transit_buffer]` fits within `[hours_open, hours_close]`, including overnight windows (`hours_close <= hours_open`).
+     - **Geographic Proximity (`OUTSIDE_PROXIMITY_RADIUS`, `MISSING_VENUE_COORDINATES`, `MISSING_ANCHOR_COORDINATES`)**: Computes Haversine distance from anchor coordinates and requires `distance_km <= radius_km` (default `2.0 km`).
+3. **Step 3 — Deterministic 40/30/30 Weighted Ranking (`app/ai_engine/constraints/ranker.py`)**:
+   - Scores **only** eligible venues that passed Step 2 using the exact PRD formula:
+     $$\text{Score} = 0.40 \times S_{\text{proximity}} + 0.30 \times S_{\text{rating}} + 0.30 \times S_{\text{headroom}}$$
+   - Component scores are normalized to `[0.0, 1.0]`:
+     - $S_{\text{proximity}} = \text{clamp}(1.0 - d_{\text{km}} / R_{\text{km}}, 0, 1)$ (or $1.0$ if unanchored; $0.0$ if coordinates are missing).
+     - $S_{\text{rating}} = \text{clamp}(\text{rating} / 5.0, 0, 1)$ ($0.0$ if rating is missing).
+     - $S_{\text{headroom}} = \text{clamp}((\text{ceiling} - \text{price}) / \text{ceiling}, 0, 1)$ ($0.0$ if ceiling is zero or missing).
+   - **Deterministic Tie-Breaking**: Ties break by higher `final_score`, higher `proximity_score`, higher `rating_score`, higher `budget_headroom_score`, lower `price_per_person`, higher `lexical_relevance`, and ascending `venueId`.
+4. **Step 4 — Grounded RAG Generation**:
+   - Passes **only** the verified, ranked candidate records into the synthesis layer, attaching explicit `suggestedVenueId` and `sourceEvents` citations (`["venue_3391"]`). If zero candidates survive Step 2, the engine returns a polite, grounded explanation and structured rejection reasons without calling the generator or inventing a venue.
 
 ### 2.3 Lock-Free Optimistic Concurrency & In-Memory Room State
 - Each active Trip Room maintains its authoritative board state in PostgreSQL (with `ConnectionManager` tracking monotonic room event `sequence` numbers and a bounded recent-event buffer) and uses an incrementing `position_version` integer on every `ItineraryItem`.
@@ -95,8 +106,17 @@ To guarantee the **100% Constraint Match Validity KPI** (`PRD Section 1.3 & 6.2`
 - **Voting (`voting`)**: Opened by `leader` via `trip.vote.open`. Direct edits/moves/deletions are blocked (`409 ITEM_IN_VOTING`). Eligible members (`planner`/`leader`) cast at most one vote (`ItemVote` composite primary key `(itinerary_item_id, user_id)` prevents duplicate votes with `409 DUPLICATE_VOTE`).
 - **Locked (`locked`)**: Resolved by `leader` via `trip.vote.resolve` (or direct lock via `POST /lock`). Applies the winning candidate venue to `item.venue_id`, increments `position_version`, blocks further votes (`409 VOTE_ALREADY_RESOLVED`), and prevents non-leader edits (`409 ITEM_LOCKED`).
 
-### 2.4 Non-Blocking Async Conflict Detection
-When an item is pinned or moved on the canvas, the WebSocket gateway broadcasts `trip.board.update` immediately (`< 100ms`) and schedules `detect_conflicts(trip_id)` as an asynchronous background task, emitting `trip.board.conflict` (`overlap` or `budgetBreach`) within `< 1 second`.
+### 2.4 Proactive Conflict Detection, Deduplication & Exact Decimal Budget Balancing
+- **Exact `Decimal` Budget Allocation (`app/services/budget_service.py`)**:
+  - **Even Split**: Converts total cost to integer cents (`ROUND_HALF_UP`), divides via `divmod(total_cents, N)`, and assigns `+1` cent remainders deterministically to the first `remainder` participants so $\sum \text{allocations} == \text{total\_cost}$ for all amounts and prime participant counts.
+  - **Weighted Split (Hamilton Largest-Remainder Method)**: Uses `TripMembership.weight_share` (rejecting weights $\le 0$), computes exact `Decimal` cent shares, floors each share, and distributes remaining cents by descending `(fractional_remainder, weight, ascending user_id)`.
+  - **Custom Split**: Validates every allocation is $\ge 0.00$ and asserts `sum(allocations) == total_amount` exactly.
+  - **Headroom Clamping**: Remaining personal and group headroom is clamped at `Decimal("0.00")` whenever breached, surfacing overages explicitly via `overBudgetAmount` and `groupOverBudgetAmount`.
+- **Conflict Detection & Active-State Deduplication (`app/ai_engine/conflict_detection/detector.py`)**:
+  - Triggered after every committed itinerary board mutation (create, update, move, delete, lock) and budget record update.
+  - **Schedule Overlaps (`overlap`)**: Strict same-day interval intersection (`start_a < end_b and start_b < end_a`), ignoring adjacent non-overlapping slots (`end_a == start_b`) and self-comparisons, with stable fingerprint `overlap:{trip_id}:day{day_index}:{id1}:{id2}`.
+  - **Budget Breaches (`budgetBreach`)**: Detects both group budget overages (`budgetBreach:group:{trip_id}`) and per-participant personal ceiling overages (`budgetBreach:user:{trip_id}:{user_id}`).
+  - **Lifecycle & Deduplication**: Persisted in `chat_messages` (`msg_type="conflict"`). Unchanged active conflicts are deduplicated by fingerprint (no duplicate `ChatMessage` rows or duplicate `trip.board.conflict` WebSocket broadcasts). When an itinerary or budget change eliminates an active conflict, its persisted record transitions to `status="resolved"` with `resolvedAt` preserved in history and a single resolved `trip.board.conflict` event is broadcast.
 
 ---
 
