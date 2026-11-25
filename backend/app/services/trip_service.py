@@ -85,6 +85,7 @@ def _build_trip_response(
         isLocked=trip.is_locked,
         leaderUserId=trip.leader_user_id,
         myRoomRole=my_room_role,
+        finalizedAt=trip.finalized_at,
         createdAt=trip.created_at,
         updatedAt=trip.updated_at,
     )
@@ -254,8 +255,12 @@ def update_trip_details(
         trip.total_budget = payload.total_budget
     if payload.status is not None:
         trip.status = payload.status.value
+        if payload.status == TripStatus.FINALIZED and trip.finalized_at is None:
+            trip.finalized_at = datetime.now(timezone.utc)
     if payload.is_locked is not None:
         trip.is_locked = payload.is_locked
+        if payload.is_locked and trip.status == TripStatus.FINALIZED.value and trip.finalized_at is None:
+            trip.finalized_at = datetime.now(timezone.utc)
 
     db.add(trip)
     db.commit()
@@ -277,6 +282,8 @@ def delete_or_close_trip(
     if mode.lower() == "close":
         trip.status = TripStatus.FINALIZED.value
         trip.is_locked = True
+        if trip.finalized_at is None:
+            trip.finalized_at = datetime.now(timezone.utc)
         pending_invites = db.scalars(
             select(Invitation).where(
                 Invitation.trip_id == trip_id,

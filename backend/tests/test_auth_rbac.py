@@ -23,21 +23,20 @@ def _register_user(
     email: str = "traveler@example.com",
     password: str = "SecurePass!2026",
     display_name: str = "Alex Traveler",
-    role: str = "planner",
+    role: str | None = None,
     budget_ceiling: float = 450.0,
     dietary_tags: list[str] | None = None,
 ):
-    return client.post(
-        "/api/v1/auth/register",
-        json={
-            "email": email,
-            "password": password,
-            "displayName": display_name,
-            "role": role,
-            "budgetCeiling": budget_ceiling,
-            "dietaryTags": dietary_tags or ["vegetarian"],
-        },
-    )
+    payload = {
+        "email": email,
+        "password": password,
+        "displayName": display_name,
+        "budgetCeiling": budget_ceiling,
+        "dietaryTags": dietary_tags or ["vegetarian"],
+    }
+    if role is not None:
+        payload["role"] = role
+    return client.post("/api/v1/auth/register", json=payload)
 
 
 def test_user_registration_and_password_hashing(
@@ -49,7 +48,6 @@ def test_user_registration_and_password_hashing(
         email="Sofia@TravelMate.ai",
         password="MySecretPassword!99",
         display_name="Sofia Martins",
-        role="leader",
         budget_ceiling=800.0,
         dietary_tags=["vegetarian", "gluten-free"],
     )
@@ -64,7 +62,7 @@ def test_user_registration_and_password_hashing(
     user_data = body["user"]
     assert user_data["email"] == "sofia@travelmate.ai"
     assert user_data["displayName"] == "Sofia Martins"
-    assert user_data["role"] == "leader"
+    assert user_data["role"] == "planner"
     assert user_data["budgetCeiling"] == 800.0
     assert user_data["dietaryTags"] == ["vegetarian", "gluten-free"]
 
@@ -247,7 +245,9 @@ def test_unauthorized_requests_missing_token_rejected(client: TestClient) -> Non
         assert res.headers.get("WWW-Authenticate") == "Bearer"
 
 
-def test_four_tier_rbac_role_permissions_matrix(client: TestClient) -> None:
+def test_four_tier_rbac_role_permissions_matrix(
+    client: TestClient, db_session: Session
+) -> None:
     """Verify server-side enforcement across Viewer, Planner, Leader, and Admin roles."""
     tokens: dict[str, str] = {}
     user_ids: dict[str, str] = {}
@@ -256,12 +256,27 @@ def test_four_tier_rbac_role_permissions_matrix(client: TestClient) -> None:
         res = _register_user(
             client,
             email=f"{role}@travelmate.ai",
-            role=role,
             display_name=f"{role.title()} User",
         )
         assert res.status_code == 201
-        tokens[role] = res.json()["accessToken"]
-        user_ids[role] = res.json()["user"]["id"]
+        uid = res.json()["user"]["id"]
+        user_ids[role] = uid
+
+        if role != "planner":
+            # Legitimate administrative/server role assignment in DB
+            db_u = db_session.get(User, uid)
+            assert db_u is not None
+            db_u.role = role
+            db_session.commit()
+
+            login_res = client.post(
+                "/api/v1/auth/login",
+                json={"email": f"{role}@travelmate.ai", "password": "SecurePass!2026"},
+            )
+            assert login_res.status_code == 200
+            tokens[role] = login_res.json()["accessToken"]
+        else:
+            tokens[role] = res.json()["accessToken"]
 
     # 1. Viewer: can read permissions, blocked from planner, leader, and admin endpoints
     viewer_headers = {"Authorization": f"Bearer {tokens['viewer']}"}
@@ -413,3 +428,89 @@ def test_trip_room_scoped_rbac_enforcement(db_session: Session) -> None:
         verify_trip_room_access(db_session, trip.id, admin, UserRole.LEADER)
         == UserRole.ADMIN
     )
+
+
+def test_public_registration_privilege_escalation_prevention(
+    client: TestClient, db_session: Session
+) -> None:
+    """Verify that public registration rejects privileged role self-assignment and creates planner accounts."""
+    # 1. Normal registration without role creates a planner account
+    res_normal = _register_user(
+        client,
+        email="normal_planner@travelmate.ai",
+        display_name="Normal Planner",
+    )
+    assert res_normal.status_code == 201
+    assert res_normal.json()["user"]["role"] == "planner"
+    db_u = db_session.get(User, res_normal.json()["user"]["id"])
+    assert db_u is not None
+    assert db_u.role == "planner"
+
+    # 2. Registration explicitly passing role: "planner" succeeds and creates planner
+    res_explicit = _register_user(
+        client,
+        email="explicit_planner@travelmate.ai",
+        display_name="Explicit Planner",
+        role="planner",
+    )
+    assert res_explicit.status_code == 201
+    assert res_explicit.json()["user"]["role"] == "planner"
+
+    # 3. Attempting to self-assign role: "admin" is rejected with HTTP 422
+    res_admin = _register_user(
+        client,
+        email="hacker_admin@travelmate.ai",
+        display_name="Hacker Admin",
+        role="admin",
+    )
+    assert res_admin.status_code == 422
+    err_detail = str(res_admin.json())
+    assert "privileged role" in err_detail or "forbidden" in err_detail
+
+    # 4. Attempting to self-assign role: "leader" is rejected with HTTP 422
+    res_leader = _register_user(
+        client,
+        email="hacker_leader@travelmate.ai",
+        display_name="Hacker Leader",
+        role="leader",
+    )
+    assert res_leader.status_code == 422
+    err_detail = str(res_leader.json())
+    assert "privileged role" in err_detail or "forbidden" in err_detail
+
+    # 5. Attempting unknown or non-standard roles is rejected with HTTP 422
+    res_viewer = _register_user(
+        client,
+        email="self_viewer@travelmate.ai",
+        display_name="Self Viewer",
+        role="viewer",
+    )
+    assert res_viewer.status_code == 422
+
+    # 6. Existing authorized admin role-management functionality still works
+    # Create legitimate admin by DB assignment
+    admin_res = _register_user(
+        client,
+        email="authorized_admin@travelmate.ai",
+        display_name="Authorized Admin",
+    )
+    admin_id = admin_res.json()["user"]["id"]
+    db_admin = db_session.get(User, admin_id)
+    assert db_admin is not None
+    db_admin.role = "admin"
+    db_session.commit()
+
+    admin_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "authorized_admin@travelmate.ai", "password": "SecurePass!2026"},
+    )
+    admin_headers = {"Authorization": f"Bearer {admin_login.json()['accessToken']}"}
+
+    # Admin promotes normal user to leader via PATCH /api/v1/auth/users/{user_id}/role
+    promote_res = client.patch(
+        f"/api/v1/auth/users/{res_normal.json()['user']['id']}/role",
+        headers=admin_headers,
+        json={"role": "leader"},
+    )
+    assert promote_res.status_code == 200
+    assert promote_res.json()["role"] == "leader"

@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -31,7 +31,7 @@ class UserRegisterRequest(BaseModel):
         max_length=120,
         examples=["Sofia Martins"],
     )
-    role: UserRole = Field(default=UserRole.PLANNER, examples=["planner"])
+    role: Optional[str] = Field(default=None, examples=["planner"])
     budget_ceiling: Decimal = Field(
         default=Decimal("500.00"),
         alias="budgetCeiling",
@@ -68,6 +68,23 @@ class UserRegisterRequest(BaseModel):
             if clean_tag not in normalized:
                 normalized.append(clean_tag)
         return normalized
+
+    @field_validator("role")
+    @classmethod
+    def validate_public_registration_role(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if cleaned in {UserRole.ADMIN.value, UserRole.LEADER.value}:
+            raise ValueError(
+                f"Public registration cannot assign privileged role '{value}'. "
+                "Self-assignment of administrative or leader privileges is strictly forbidden."
+            )
+        if cleaned not in {UserRole.PLANNER.value}:
+            raise ValueError(
+                f"Invalid registration role '{value}'. Public registration only creates standard '{UserRole.PLANNER.value}' accounts."
+            )
+        return cleaned
 
 
 class UserLoginRequest(BaseModel):

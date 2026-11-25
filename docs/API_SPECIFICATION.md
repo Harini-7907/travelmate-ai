@@ -297,11 +297,429 @@ Submits a traveler's natural-language, constraint-bound question to the shared G
 ---
 
 ### 2.6 User Dashboard, Recommendations & Analytics (Epic 3)
-- `GET /api/v1/users/me/dashboard` — Returns past/active trips, aggregated preference profile (budget range, dietary tags, top categories), and quick-rejoin rooms.
-- `GET /api/v1/recommendations?tripId={id}` — Returns ranked *"Recommended for Your Group"* rail driven by the hybrid content-based + collaborative filtering model.
-- `POST /api/v1/interactions` — Records user/group venue interaction (`liked`, `category`, `coTraveledWith`) and refreshes recommendations.
-- `GET /api/v1/trips/{tripId}/analytics` — Returns planning duration, peak concurrent planners, total AI Concierge questions asked, conflicts flagged/resolved, and final per-person budget breakdown reconciled with the event log.
-- `POST /api/v1/admin/destinations/upload` (`admin` only) — Validates and ingests a destination venue JSON/YAML dataset (checking positive price, valid dietary tag vocabulary, valid lat/lng ranges, and valid `open < close` hours).
+
+#### `GET /api/v1/recommendations` (PRD Section 6.3 & FR-3.2)
+Returns the ranked *"Recommended for Your Group"* rail for an active Trip Room, evaluated via the hybrid content-based + collaborative filtering model. Hard constraints strictly filter candidates before scoring.
+
+**Query Parameters:**
+- `tripId` (string, required): UUID of the Trip Room.
+- `limit` (integer, optional, default: `5`, max: `20`): Maximum recommendations to return in the rail.
+- `category` (string, optional): Filter candidates to a specific category (e.g. `dinner`, `tour`, `lunch`).
+- `alpha` (float, optional, default: `0.60`, range: `[0.0, 1.0]`): Content-to-collaborative interpolation weight.
+
+**Headers:**
+- `Authorization: Bearer <access_token>`
+
+**RBAC Authorization:**
+- Trip Participant (`viewer`, `planner`, `leader`, `admin`). Non-members are rejected with `403 NOT_TRIP_PARTICIPANT`.
+
+**Response `200 OK` Example:**
+```json
+{
+  "tripId": "tr_44210",
+  "destination": "Lisbon, Portugal",
+  "totalEligibleCount": 18,
+  "rejectedCount": 2,
+  "alpha": 0.60,
+  "userHasInteractions": true,
+  "items": [
+    {
+      "venueId": "v_3391",
+      "name": "Taberna da Rua",
+      "category": "dinner",
+      "pricePerPerson": 22.00,
+      "rating": 4.70,
+      "dietaryTags": ["vegetarian", "gluten-free"],
+      "contentScore": 0.8625,
+      "collaborativeScore": 0.7311,
+      "hybridScore": 0.8099,
+      "recommendationReason": "You previously liked this venue; endorsed by your Lisbon travel group and peers.",
+      "hours": {
+        "open": "18:00",
+        "close": "23:30"
+      },
+      "coordinates": {
+        "lat": 38.7115,
+        "lng": -9.1412
+      }
+    }
+  ],
+  "recommendations": [ /* same array as items for client convenience */ ],
+  "rejectionHighlights": [
+    {
+      "venueId": "v_3396",
+      "venueName": "Belcanto Michelin Tasting Room",
+      "reasonCodes": ["BUDGET_CEILING_EXCEEDED"]
+    }
+  ]
+}
+```
+
+**Cold-Start Behavior:**
+- When the requesting user has logged 0 interactions, `userHasInteractions` is `false`, `collaborativeScore` is neutral (`0.50`), and `contentScore` falls back to the deterministic profile formula (`0.40 * rating + 0.35 * headroom + 0.25 * dietary`).
+- `recommendationReason` transparently reports: `"Highly rated {category} fitting your profile; fits your group's constraints; no collaborative feedback is available yet."`
+- Never outputs `"Popular option"` without collaborative feedback evidence.
+
+**Validation & Error Responses:**
+| HTTP Status | Error Code | Trigger Condition |
+| :--- | :--- | :--- |
+| `401 Unauthorized` | `MISSING_TOKEN` / `INVALID_TOKEN` | Missing or invalid Bearer JWT. |
+| `403 Forbidden` | `NOT_TRIP_PARTICIPANT` | Authenticated user is not an active participant of `{tripId}`. |
+| `404 Not Found` | `TRIP_NOT_FOUND` | `{tripId}` does not exist. |
+| `200 OK` (Zero Eligible) | N/A | Hard constraints eliminate all candidates. Returns `items: []`, `totalEligibleCount: 0`, and `rejectionHighlights`. |
+
+---
+
+### 2.7 User Dashboard, Preferences & Interaction Logging (PRD Section 6.3 & FR-3.1)
+
+#### 2.7.1 `GET /api/v1/users/me/dashboard`
+Retrieves the authenticated user's personal travel dashboard, providing categorized trips (`activeTrips`, `pastTrips`, `finalizedTrips`, and `quickRejoinTrips`), trip-level summary statistics, and aggregated travel preference profile.
+
+**Headers:**
+- `Authorization: Bearer <access_token>`
+
+**RBAC Authorization:**
+- Any authenticated user (`viewer`, `planner`, `leader`, `admin`).
+
+**Response `200 OK` (`UserDashboardResponse`):**
+```json
+{
+  "user": {
+    "userId": "u_501",
+    "displayName": "Sofia Leader",
+    "email": "sofia@example.com",
+    "role": "leader",
+    "budgetCeiling": 35.00,
+    "currency": "EUR",
+    "dietaryTags": ["vegetarian", "gluten-free"],
+    "favoredCategories": ["dinner", "tour"],
+    "dislikedCategories": ["lodging"],
+    "categoryAffinities": [
+      {
+        "category": "dinner",
+        "positiveCount": 6,
+        "negativeCount": 1,
+        "netScore": 5
+      },
+      {
+        "category": "tour",
+        "positiveCount": 3,
+        "negativeCount": 0,
+        "netScore": 3
+      }
+    ],
+    "totalInteractions": 10,
+    "positiveInteractions": 9,
+    "negativeInteractions": 1
+  },
+  "activeTrips": [
+    {
+      "tripId": "tr_44210",
+      "name": "Lisbon Autumn War Room",
+      "destination": "Lisbon, Portugal",
+      "startDate": "2026-11-10",
+      "endDate": "2026-11-14",
+      "status": "live",
+      "myRoomRole": "leader",
+      "isLeader": true,
+      "participantCount": 4,
+      "totalBudget": 1200.00,
+      "currency": "EUR",
+      "canRejoin": true,
+      "rejoinWsUrl": null,
+      "inviteCode": "AB-7Q2K",
+      "createdAt": "2026-09-18T10:15:00Z"
+    }
+  ],
+  "pastTrips": [],
+  "finalizedTrips": [],
+  "quickRejoinTrips": [
+    {
+      "tripId": "tr_44210",
+      "name": "Lisbon Autumn War Room",
+      "destination": "Lisbon, Portugal",
+      "startDate": "2026-11-10",
+      "endDate": "2026-11-14",
+      "status": "live",
+      "myRoomRole": "leader",
+      "isLeader": true,
+      "participantCount": 4,
+      "totalBudget": 1200.00,
+      "currency": "EUR",
+      "canRejoin": true,
+      "rejoinWsUrl": null,
+      "inviteCode": "AB-7Q2K",
+      "createdAt": "2026-09-18T10:15:00Z"
+    }
+  ],
+  "summary": {
+    "totalTrips": 1,
+    "activeTripCount": 1,
+    "pastTripCount": 0,
+    "finalizedTripCount": 0
+  }
+}
+```
+
+**Trip Categorization Invariants:**
+- `activeTrips`: Trip status is `drafting`, `live`, or `leader_disconnected`, and `endDate >= today`.
+- `pastTrips`: Trip `endDate < today` and status is not `finalized`.
+- `finalizedTrips`: Trip status is `finalized` or `finalizedAt` timestamp is set.
+- `quickRejoinTrips`: Active trips where the authenticated user is an active participant (`canRejoin == true`).
+
+**Error Responses:**
+- `401 Unauthorized`: Missing, expired, or invalid JWT access token.
+
+---
+
+#### 2.7.2 `GET /api/v1/users/me/preferences`
+Retrieves the user's personal travel preferences aggregated deterministically from their user profile settings and recorded venue/category interaction history.
+
+**Headers:**
+- `Authorization: Bearer <access_token>`
+
+**RBAC Authorization:**
+- Any authenticated user (`viewer`, `planner`, `leader`, `admin`).
+
+**Response `200 OK` (`TravelPreferenceProfileSchema`):**
+```json
+{
+  "userId": "u_501",
+  "displayName": "Sofia Leader",
+  "email": "sofia@example.com",
+  "role": "leader",
+  "budgetCeiling": 35.00,
+  "currency": "EUR",
+  "dietaryTags": ["vegetarian", "gluten-free"],
+  "favoredCategories": ["dinner", "tour"],
+  "dislikedCategories": ["lodging"],
+  "categoryAffinities": [
+    {
+      "category": "dinner",
+      "positiveCount": 6,
+      "negativeCount": 1,
+      "netScore": 5
+    }
+  ],
+  "totalInteractions": 7,
+  "positiveInteractions": 6,
+  "negativeInteractions": 1
+}
+```
+
+**Affinity Computation Rules:**
+- `netScore` = `positiveCount - negativeCount`.
+- `favoredCategories`: Categories with `netScore > 0`, ordered descending by `netScore`.
+- `dislikedCategories`: Categories with `netScore < 0`, ordered ascending by `netScore`.
+
+---
+
+#### 2.7.3 `POST /api/v1/interactions`
+Records a user-venue affinity interaction (`liked: true` or `liked: false`) for an explicit venue or destination category. Updates recommendation scoring dynamically without requiring offline batch retraining.
+
+**Headers:**
+- `Authorization: Bearer <access_token>`
+- `Content-Type: application/json`
+
+**RBAC Authorization:**
+- Any authenticated user.
+
+**Request Body (`InteractionCreateRequest`):**
+```json
+{
+  "venueId": "v_3391",
+  "destination": "Lisbon, Portugal",
+  "category": "dinner",
+  "liked": true,
+  "tripId": "tr_44210",
+  "coTraveledWith": ["u_502", "u_503"]
+}
+```
+
+**Anti-Spoofing & Security Validation:**
+- User identity is derived strictly from the verified JWT `sub` claim. If client provides `userId` in the payload, it must match `current_user.id`; mismatch returns `403 USER_IDENTITY_MISMATCH`.
+- Either `venueId` or both `destination` and `category` must be provided; otherwise returns `422 Unprocessable Entity`.
+- When `venueId` is supplied, `destination` and `category` are populated automatically from the authoritative venue catalog if omitted.
+- `coTraveledWith` participant IDs are sanitized, trimmed, and deduplicated.
+
+**Response `201 Created` (`InteractionResponse`):**
+```json
+{
+  "id": "ix_8901ab23",
+  "userId": "u_501",
+  "tripId": "tr_44210",
+  "venueId": "v_3391",
+  "destination": "Lisbon, Portugal",
+  "category": "dinner",
+  "liked": true,
+  "coTraveledWith": ["u_502", "u_503"],
+  "createdAt": "2026-09-18T14:20:00Z"
+}
+```
+
+**Error Responses:**
+- `401 Unauthorized`: Missing or invalid Bearer token.
+- `403 Forbidden`: `USER_IDENTITY_MISMATCH` if payload `userId` conflicts with token identity.
+- `422 Unprocessable Entity`: Neither `venueId` nor (`destination` + `category`) provided.
+
+---
+
+### 2.8 Trip Session Analytics & Ledger Reconciliation (PRD Section 6.3, FR-3.3 & KPI-06)
+
+#### 2.8.1 `GET /api/v1/trips/{trip_id}/analytics`
+Returns complete planning session metrics, AI Concierge usage volume, conflict lifecycle completeness, comprehensive budget accounting, and a verifiable 100% exact `Decimal` ledger reconciliation audit receipt.
+
+**Headers:**
+- `Authorization: Bearer <access_token>`
+
+**RBAC Authorization:**
+- Trip Participant (`viewer`, `planner`, `leader`, `admin`). Non-members are rejected with `403 FORBIDDEN` / `NOT_TRIP_PARTICIPANT`.
+
+**Response `200 OK` (`TripAnalyticsResponse`):**
+```json
+{
+  "tripId": "tr_44210",
+  "tripName": "Lisbon Autumn War Room",
+  "destination": "Lisbon, Portugal",
+  "status": "live",
+  "isLocked": false,
+  "currency": "EUR",
+  "sessionMetrics": {
+    "planningStartedAt": "2026-09-18T10:15:00Z",
+    "finalizedAt": null,
+    "planningDurationSeconds": 14400,
+    "planningDurationFormatted": "4h 0m",
+    "isSessionActive": true,
+    "historicalPeakConcurrentPlanners": 4,
+    "concurrencyEstimateMethod": "5_minute_sliding_inactivity_window",
+    "liveActivePlanners": 2,
+    "totalParticipants": 4,
+    "totalItineraryItems": 6,
+    "totalChatMessages": 24
+  },
+  "aiUsage": {
+    "totalUserQuestions": 8,
+    "uniqueQuestionAskers": 3,
+    "avgResponseLatencyMs": 31.85,
+    "deduplicationMethod": "request_id_or_5s_window_approximation",
+    "categoriesQueried": {
+      "dinner": 5,
+      "tour": 3
+    }
+  },
+  "conflictMetrics": {
+    "totalConflictsFlagged": 3,
+    "totalConflictsResolved": 2,
+    "activeConflictsCount": 1,
+    "unknownLifecycleCount": 0,
+    "lifecycleCompleteness": "COMPLETE",
+    "resolutionRatePct": 66.67,
+    "avgResolutionTimeSeconds": 45.2,
+    "byType": {
+      "scheduleOverlap": {
+        "flagged": 2,
+        "resolved": 2,
+        "active": 0
+      },
+      "budgetBreach": {
+        "flagged": 1,
+        "resolved": 0,
+        "active": 1
+      }
+    }
+  },
+  "budgetAccounting": {
+    "totalTripBudget": 1200.00,
+    "plannedExpenditure": 340.00,
+    "recordedExpenditure": 280.00,
+    "allocatedExpenditure": 280.00,
+    "plannedVsRecordedVariance": 60.00,
+    "remainingGroupBudget": 920.00,
+    "groupOverBudgetAmount": 0.00,
+    "isGroupBudgetBreached": false,
+    "allocationMethod": "even_with_remainder_allocated",
+    "participantCount": 4,
+    "participants": [
+      {
+        "userId": "u_501",
+        "displayName": "Sofia Leader",
+        "roomRole": "leader",
+        "weightShare": 1.0,
+        "allocatedAmount": 70.00,
+        "personalBudgetCeiling": 300.00,
+        "remainingPersonalHeadroom": 230.00,
+        "overBudgetAmount": 0.00,
+        "isPersonalBudgetBreached": false
+      }
+    ]
+  },
+  "ledgerAudit": {
+    "recordedExpenditure": 280.00,
+    "allocatedExpenditure": 280.00,
+    "participantAllocationsTotal": 280.00,
+    "recordedAllocatedVariance": 0.00,
+    "allocatedParticipantVariance": 0.00,
+    "isReconciled": true,
+    "reconciliationAccuracyPct": 100.0,
+    "reconciliationStatus": "RECONCILED",
+    "unrecordedItemIds": [],
+    "unpricedItemIds": [],
+    "unallocatedRecordIds": [],
+    "inconsistentRecordIds": [],
+    "orphanedSplitIds": [],
+    "auditTimestamp": "2026-09-18T14:30:00Z"
+  }
+}
+```
+
+**Reconciliation & Accounting Guarantees:**
+- **Tri-Partite Accounting**: Strictly separates Planned Expenditure (pinned itinerary items), Recorded Expenditure (`BudgetRecord` entries), and Allocated Expenditure (`BudgetSplit` shares).
+- **Exact Decimal Splits**: Budget math uses Python `Decimal` with cent-remainder allocation (`allocation_method: even_with_remainder_allocated`). Sum of participant splits matches recorded cost to `0.00` variance.
+- **Audit Receipt Integrity**: `reconciliationStatus` evaluates to:
+  - `RECONCILED`: Recorded == Allocated == Participant totals ($0.00$ variance, 100.0% accuracy).
+  - `VARIANCE_DETECTED`: Discrepancy detected between recorded records and split shares.
+  - `INCOMPLETE_RECORDS`: Pinned items lack budget ledger records (`unrecordedItemIds`).
+
+**Error Responses:**
+- `401 Unauthorized`: Missing or invalid Bearer token.
+- `403 Forbidden`: `NOT_TRIP_PARTICIPANT` if user is not a participant of `{trip_id}`.
+- `404 Not Found`: `TRIP_NOT_FOUND` if `{trip_id}` does not exist.
+
+---
+
+### 2.9 Single-Use WebSocket Authentication Tickets (PRD Section 10.1 & Quick Rejoin)
+
+#### 2.9.1 `POST /api/v1/trips/{trip_id}/ws-ticket`
+Issues a cryptographically secure, short-lived (`60s`), single-use ticket (`wst_...`) for authenticating real-time WebSocket connections.
+
+**Headers:**
+- `Authorization: Bearer <access_token>`
+
+**RBAC Authorization:**
+- Trip Participant (`viewer`, `planner`, `leader`, `admin`). Non-members are rejected with `403 FORBIDDEN` / `NOT_TRIP_PARTICIPANT`.
+
+**Request Parameters:**
+- `trip_id` (string, path parameter, required): UUID of the target Trip Room.
+
+**Response `201 Created` (`WsTicketResponse`):**
+```json
+{
+  "ticket": "wst_8a91bc02f41290e1b9c3d4e5f6a7b8c9",
+  "tripId": "tr_44210",
+  "expiresIn": 60,
+  "wsUrl": "/api/v1/ws/trips/tr_44210?ticket=wst_8a91bc02f41290e1b9c3d4e5f6a7b8c9"
+}
+```
+
+**Security & Lifecycle Architecture:**
+1. **Ticket Consumption**: The ticket is stored in memory/cache with a 60-second TTL. On WebSocket handshake (`/api/v1/ws/trips/{trip_id}?ticket=wst_...`), the server validates and immediately deletes the ticket. Reused tickets are rejected with WebSocket close code `4001`.
+2. **Credential Sanitization**: The frontend extracts `ticket` for the handshake and immediately scrubs it from the browser URL, preventing credential leakage in browser history, bookmarks, or referrer headers.
+3. **Invitation Code Isolation**: Trip room invitation codes (`AB-XXXX`) are strictly used for joining a room via REST (`POST /api/v1/invitations/join`) and are **never** valid as WebSocket connection credentials.
+
+**Error Responses:**
+- `401 Unauthorized`: Missing or invalid Bearer JWT.
+- `403 Forbidden`: `NOT_TRIP_PARTICIPANT` if requester is not a member of `{trip_id}`.
+- `404 Not Found`: `TRIP_NOT_FOUND` if `{trip_id}` does not exist.
 
 ---
 
@@ -327,6 +745,7 @@ Submits a traveler's natural-language, constraint-bound question to the shared G
 | `GET /api/v1/trips/{trip_id}/budget` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404` | Returns 100%-accurate `Decimal` budget reconciliation: `totalBudget`, `totalScheduledExpenditure`, non-negative `remainingGroupBudget`, `groupOverBudgetAmount`, `allocationMethod`, per-participant allocations & headroom, and per-item breakdowns. |
 | `POST /api/v1/trips/{trip_id}/budget/records` | Trip `planner`, `leader`, `admin` | `201 Created`, `400 INVALID_SPLIT_WEIGHT` / `NEGATIVE_CUSTOM_ALLOCATION` / `CUSTOM_SPLIT_SUM_MISMATCH`, `403` | Persists an explicit `even`, `weighted`, or `custom` `BudgetRecord` + `BudgetSplit` allocation and broadcasts any resulting `trip.board.conflict` deltas. |
 | `GET /api/v1/trips/{trip_id}/conflicts` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404` | Evaluates and returns deduplicated `activeConflicts` (`overlap` and `budgetBreach`), `resolvedConflicts` history, and measured `detectionLatencyMs`. |
+| `GET /api/v1/trips/{trip_id}/analytics` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404` | Returns complete planning session analytics (`sessionMetrics`, `aiUsage`, `conflictMetrics`, `budgetAccounting`) and verifiable 100% exact `Decimal` ledger reconciliation audit receipt (`ledgerAudit`). |
 | `POST /api/v1/trips/{trip_id}/ai/ask` | Trip Member (`viewer`+) | `200 OK`, `401`, `403`, `404`, `422` | Runs the deterministic RAG + hard-constraint + 40/30/30 ranking + grounded synthesis pipeline, persists `ChatMessage(msg_type="ai_answer")`, and broadcasts `trip.ai.suggestion` to connected Trip Room clients after commit. |
 | `GET /api/v1/trips/{trip_id}/items/{item_id}/vote` | Trip Member (`viewer`+) | `200 OK`, `403`, `404` | Returns current or resolved contested-slot vote tally and voters. |
 | `POST /api/v1/trips/{trip_id}/items/{item_id}/vote/open` | Trip `leader` or `admin` | `200 OK`, `403`, `409 INVALID_VOTE_STATE_TRANSITION` | Transitions item `drafting -> voting`, sets candidate venues & expiration, and broadcasts `trip.vote.open`. |

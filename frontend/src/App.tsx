@@ -13,6 +13,7 @@ export const App: React.FC = () => {
           <Route element={<AppLayout />}>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/war-room" element={<WarRoomPage />} />
+            <Route path="/war-room/:tripId" element={<WarRoomPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

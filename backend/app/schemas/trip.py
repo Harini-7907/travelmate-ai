@@ -165,6 +165,7 @@ class TripResponse(BaseModel):
     is_locked: bool = Field(..., alias="isLocked")
     leader_user_id: str = Field(..., alias="leaderUserId")
     my_room_role: Optional[UserRole] = Field(default=None, alias="myRoomRole")
+    finalized_at: Optional[datetime] = Field(default=None, alias="finalizedAt")
     created_at: datetime = Field(..., alias="createdAt")
     updated_at: datetime = Field(..., alias="updatedAt")
 

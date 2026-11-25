@@ -38,12 +38,27 @@ def _register_role(
             "email": email,
             "password": "StrongPassword!2026",
             "displayName": f"User {role}",
-            "role": role,
         },
     )
     assert res.status_code == 201
-    token = res.json()["accessToken"]
-    return res.json()["user"]["id"], {"Authorization": f"Bearer {token}"}
+    user_id = res.json()["user"]["id"]
+    if role != "planner":
+        from tests.conftest import TestingSessionLocal
+        with TestingSessionLocal() as db:
+            from app.models.user import User
+            db_u = db.get(User, user_id)
+            if db_u is not None:
+                db_u.role = role
+                db.commit()
+        login_res = client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": "StrongPassword!2026"},
+        )
+        assert login_res.status_code == 200
+        token = login_res.json()["accessToken"]
+    else:
+        token = res.json()["accessToken"]
+    return user_id, {"Authorization": f"Bearer {token}"}
 
 
 def test_lisbon_dataset_coverage_and_idempotent_seeding(

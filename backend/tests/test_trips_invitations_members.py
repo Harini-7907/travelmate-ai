@@ -16,14 +16,30 @@ def _create_user_and_headers(
             "email": email,
             "password": "StrongPass!2026",
             "displayName": display_name,
-            "role": role,
             "budgetCeiling": 600.0,
             "dietaryTags": ["vegetarian"],
         },
     )
     assert res.status_code == 201
     data = res.json()
-    return data["user"]["id"], {"Authorization": f"Bearer {data['accessToken']}"}
+    user_id = data["user"]["id"]
+    if role != "planner":
+        from tests.conftest import TestingSessionLocal
+        with TestingSessionLocal() as db:
+            from app.models.user import User
+            db_u = db.get(User, user_id)
+            if db_u is not None:
+                db_u.role = role
+                db.commit()
+        login_res = client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": "StrongPass!2026"},
+        )
+        assert login_res.status_code == 200
+        token = login_res.json()["accessToken"]
+    else:
+        token = data["accessToken"]
+    return user_id, {"Authorization": f"Bearer {token}"}
 
 
 def _create_trip(

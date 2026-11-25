@@ -21,8 +21,10 @@ erDiagram
     USERS ||--o{ CHAT_MESSAGES : "authors"
     USERS ||--o{ INTERACTIONS : "generates"
     TRIPS ||--o{ INTERACTIONS : "context for"
-    TRIPS ||--o{ BUDGET_SPLITS : "tracks per-person share"
-    ITINERARY_ITEMS ||--o{ BUDGET_SPLITS : "allocated across"
+    TRIPS ||--o{ BUDGET_RECORDS : "tracks financial records"
+    BUDGET_RECORDS ||--o{ BUDGET_SPLITS : "split into"
+    USERS ||--o{ BUDGET_SPLITS : "allocated to"
+    ITINERARY_ITEMS ||--o{ BUDGET_RECORDS : "costed in"
 
     USERS {
         uuid id PK
@@ -47,6 +49,7 @@ erDiagram
         varchar status "drafting | live | finalized | leader_disconnected"
         int max_participants
         boolean is_locked
+        timestamptz finalized_at "Nullable, set when trip finalized"
         timestamptz created_at
     }
 
@@ -105,11 +108,27 @@ erDiagram
         timestamptz cast_at
     }
 
+    BUDGET_RECORDS {
+        uuid id PK
+        uuid trip_id FK
+        uuid itinerary_item_id FK "Nullable"
+        uuid recorded_by_user_id FK "Nullable"
+        varchar category
+        varchar record_type "allocation | expense | adjustment"
+        varchar split_type "even | weighted | custom"
+        numeric total_amount "Exact Decimal(12,2)"
+        varchar currency
+        timestamptz created_at
+    }
+
     BUDGET_SPLITS {
-        uuid itinerary_item_id PK, FK
-        uuid user_id PK, FK
+        uuid id PK
+        uuid budget_record_id FK "Nullable"
+        uuid itinerary_item_id FK "Nullable"
+        uuid user_id FK
         numeric allocated_amount "Exact Decimal(12,2)"
-        numeric weight_used
+        numeric weight_used "Decimal(8,4)"
+        timestamptz created_at
     }
 
     CHAT_MESSAGES {
@@ -154,6 +173,8 @@ erDiagram
 | `itinerary_items` | `CREATE INDEX idx_itinerary_trip_day ON itinerary_items (trip_id, day_index, start_time);` | Fast board state assembly and `< 1s` schedule overlap conflict detection. |
 | `chat_messages` | `CREATE INDEX idx_chat_trip_ts ON chat_messages (trip_id, ts ASC);` | Session chat history pagination and post-trip analytics reconciliation. |
 | `interactions` | `CREATE INDEX idx_interactions_user_dest ON interactions (user_id, destination, category);` | Hybrid recommendation engine training & user preference profile aggregation. |
+| `budget_records` | `CREATE INDEX ix_budget_records_trip_category ON budget_records (trip_id, category);` | Trip budget ledger lookup and category expenditure breakdown. |
+| `budget_splits` | `CREATE INDEX ix_budget_splits_user_item ON budget_splits (user_id, itinerary_item_id);` | Per-participant budget split reconciliation and headroom tracking. |
 
 ---
 
@@ -190,3 +211,32 @@ Per **PRD Section 7.2 & Section 9.4**, database row locks (`SELECT ... FOR UPDAT
 | `trip:{tripId}:presence` | `60s` (heartbeat refreshed) | Set of connected `{userId, role, socketId, lastPingMs}` entries for live room presence. |
 | `trip:{tripId}:budget` | `24h` | Cached running per-person budget totals and headroom, recomputed atomically on board mutations. |
 | `ws:channel:trip:{tripId}` | Pub/Sub stream | Multi-worker WebSocket broadcast bus ensuring horizontal scalability across processes. |
+
+---
+
+## 5. Alembic Database Migration History & Schema Evolution
+
+The database schema is managed incrementally through Alembic migration revisions in `backend/alembic/versions/`:
+
+### 5.1 Revision `0001_initial_schema` (`0001_initial_schema.py`)
+- **Initial Baseline Schema**: Creates 11 core application tables:
+  - `users`: Core identity, password hash, role (`viewer`, `planner`, `leader`, `admin`), personal budget ceiling, and dietary tags.
+  - `trips`: Core trip metadata, destination, date window, total group budget, status (`drafting`, `live`, `finalized`, `leader_disconnected`), and unique invite code (`AB-XXXX`).
+  - `trip_participants`: Many-to-many room membership mapping user IDs to room roles and individual split weights.
+  - `venue_metadata`: Local destination catalog venues with pricing, operating hours, coordinates, ratings, and PostGIS geography / pgvector vector columns.
+  - `venue_dietary_tags`: One-to-many dietary suitability tags associated with catalog venues.
+  - `itinerary_items`: Pinned schedule events with day index, start/end clock times, lifecycle stage (`drafting`, `voting`, `locked`), and `position_version` optimistic concurrency counter.
+  - `item_votes`: Contested-slot participant votes with composite PK `(itinerary_item_id, user_id)`.
+  - `budget_records`: Authoritative trip budget ledger entries (`allocation`, `expense`, `adjustment`).
+  - `budget_splits`: Exact `Decimal(12,2)` distributions assigned to participants.
+  - `chat_messages`: Persistent room chat, AI answer citations, conflict alerts, and system notices.
+  - `interactions`: User-venue affinity logs (`liked: true/false`) with `co_traveled_with` co-traveler context for recommendation filtering.
+
+### 5.2 Revision `0002_add_trip_name` (`0002_add_trip_name.py`)
+- **Revises**: `0001_initial_schema`
+- **Schema Modification**: Adds explicit `name` column (`String(160)`, nullable=False, default="My Trip") to `trips` table to support human-readable war room identifiers.
+
+### 5.3 Revision `0003_add_trip_finalized_at` (`0003_add_trip_finalized_at.py`)
+- **Revises**: `0002_add_trip_name`
+- **Schema Modification**: Adds `finalized_at` column (`DateTime(timezone=True)`, nullable=True) to `trips` table.
+- **Analytics Alignment**: Supports deterministic calculation of planning duration in post-trip session analytics (`GET /api/v1/trips/{trip_id}/analytics`), ensuring duration is frozen upon finalization rather than tracking mutable `Trip.updated_at`.

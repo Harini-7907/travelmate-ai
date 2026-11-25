@@ -20,15 +20,30 @@ def _register_and_auth(
             "email": email,
             "password": "StrongPassword!2026",
             "displayName": display_name,
-            "role": role,
             "budgetCeiling": 600.0,
             "dietaryTags": ["vegetarian"],
         },
     )
     assert res.status_code == 201
     body = res.json()
-    token = body["accessToken"]
-    return body["user"]["id"], token, {"Authorization": f"Bearer {token}"}
+    user_id = body["user"]["id"]
+    if role != "planner":
+        from tests.conftest import TestingSessionLocal
+        with TestingSessionLocal() as db:
+            from app.models.user import User
+            db_u = db.get(User, user_id)
+            if db_u is not None:
+                db_u.role = role
+                db.commit()
+        login_res = client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": "StrongPassword!2026"},
+        )
+        assert login_res.status_code == 200
+        token = login_res.json()["accessToken"]
+    else:
+        token = body["accessToken"]
+    return user_id, token, {"Authorization": f"Bearer {token}"}
 
 
 def _setup_trip_with_members(

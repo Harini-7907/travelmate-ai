@@ -146,6 +146,143 @@ flowchart LR
   - **Budget Breaches (`budgetBreach`)**: Detects both group budget overages (`budgetBreach:group:{trip_id}`) and per-participant personal ceiling overages (`budgetBreach:user:{trip_id}:{user_id}`).
   - **Lifecycle & Deduplication**: Persisted in `chat_messages` (`msg_type="conflict"`). Unchanged active conflicts are deduplicated by fingerprint (no duplicate `ChatMessage` rows or duplicate `trip.board.conflict` WebSocket broadcasts). When an itinerary or budget change eliminates an active conflict, its persisted record transitions to `status="resolved"` with `resolvedAt` preserved in history and a single resolved `trip.board.conflict` event is broadcast.
 
+### 2.7 Hybrid Recommendation Engine (`app/ai_engine/recommendations/`)
+
+Per **PRD Section 6.3 & FR-3.2**, the recommendation rail blends personal preferences with collaborative trip-member signals while strictly enforcing deterministic hard constraints before candidate scoring.
+
+```mermaid
+flowchart TD
+    Catalog["Destination Venue Catalog (20 Venues)"] --> HC["1. Deterministic Hard Constraints (Budget, Dietary, Hours, Proximity)"]
+    HC -->|Eligible Candidates| Split["Score Computation Pipeline"]
+    HC -->|Rejected Candidates| Rej["Rejection Highlights (Reason Codes)"]
+
+    subgraph Scoring["Candidate Scoring Engine"]
+        Split --> Content["2. Content-Based Score (75% Personal Preferences)"]
+        Split --> Collab["3. Collaborative Filtering (Trip Co-Travelers + Destination Peers)"]
+        Content --> Interp["4. Alpha Interpolation: S_hybrid = 0.60 * S_content + 0.40 * S_collab"]
+        Collab --> Interp
+    end
+
+    Interp --> Sort["5. Deterministic Multi-Key Sort -> Top-k Recommendations Rail"]
+```
+
+#### 1. Content-Based Scoring Formula
+Personal preferences heavily dominate venue popularity (75% personal preferences vs 25% global signals):
+$$S_{\text{content}} = 0.50 \times S_{\text{cat}} + 0.25 \times S_{\text{direct}} + 0.15 \times S_{\text{rating}} + 0.10 \times S_{\text{headroom}}$$
+
+- **Category Net Affinity ($S_{\text{cat}}$)**:
+  $$\text{NetCat}(u, c) = \text{Likes}(u, c) - \text{Dislikes}(u, c)$$
+  $$S_{\text{cat}} = \sigma(0.8 \times \text{NetCat}(u, c)) = \frac{1}{1 + e^{-0.8 \times \text{NetCat}}}$$
+  Calibration: $\text{Net} = +3 \rightarrow 0.917$, $\text{Net} = 0 \rightarrow 0.500$, $\text{Net} = -3 \rightarrow 0.083$.
+- **Direct Venue Interaction ($S_{\text{direct}}$)**:
+  $1.0$ if the user previously liked the venue, $0.0$ if the user previously disliked it (latest-interaction state invariant), $0.50$ if unvisited.
+- **Rating Score ($S_{\text{rating}}$)**: $\text{clamp}(\text{rating} / 5.0, 0, 1)$.
+- **Budget Headroom ($S_{\text{headroom}}$)**: $\text{clamp}((\text{ceiling} - \text{price}) / \text{ceiling}, 0, 1)$.
+- **Cold-Start Fallback (0 User Interactions)**:
+  $$S_{\text{content, cold}} = 0.40 \times S_{\text{rating}} + 0.35 \times S_{\text{headroom}} + 0.25 \times S_{\text{dietary}}$$
+
+#### 2. Collaborative Filtering & Weighted Aggregation
+Weights active trip co-travelers higher than general destination peers ($W_{\text{co}} = 2.0$, $W_{\text{peer}} = 1.0$), strictly excluding the requesting user from active participants:
+$$\text{RawSignal}(v) = 2.0 \cdot \text{CoNet}_v + 1.0 \cdot \text{CoNet}_{\text{cat}} + 1.0 \cdot \text{PeerNet}_v + 0.5 \cdot \text{PeerNet}_{\text{cat}}$$
+$$S_{\text{collab}} = \sigma(0.5 \times \text{RawSignal}(v)) = \frac{1}{1 + e^{-0.5 \times \text{RawSignal}}}$$
+
+- On zero collaborative feedback, $\text{RawSignal} = 0.0 \implies S_{\text{collab}} = 0.50$ (neutral baseline, never presented as learned preference).
+- **Latest Interaction Deduplication**: For repeated interactions on the same $(u, v)$, the latest interaction strictly supersedes earlier interactions.
+
+#### 3. Hybrid Combination & Truthful Explanations
+$$S_{\text{hybrid}} = \alpha \times S_{\text{content}} + (1 - \alpha) \times S_{\text{collab}} \quad (\alpha = 0.60 \text{ default})$$
+
+- Explanations distinguish cold-start from active feedback:
+  - Cold-start: `"Highly rated {category} fitting your profile; fits your group's constraints; no collaborative feedback is available yet."`
+  - Active feedback: `"You previously liked this venue; endorsed by your Lisbon travel group and peers."`
+  - Never outputs `"Popular option"` without collaborative evidence.
+
+#### 4. Offline Precision@5 Benchmark & Performance SLA
+- **Synthetic Evaluation Methodology**: Evaluated using a controlled synthetic dataset of 40 travelers across 8 parties (5 travelers/party, 4 archetypes) generating 480 total interactions (320 train, 160 test).
+- **Leakage-Free Quarantining**: User profiles, category net affinities, and collaborative matrices ($\text{CoNet}$, $\text{PeerNet}$) are computed strictly from `is_train == True` interactions. Held-out positive test interactions (`is_train == False`, 4 per user) are strictly quarantined during candidate scoring. Train and test venue sets for each user are completely disjoint.
+- **Theoretical Precision Ceiling**: Because each synthetic user has exactly 4 held-out positive test venues and the rail evaluates Top-5 recommendations ($k=5$), the maximum achievable Precision@5 is min(4, 5) / 5 = **0.8000**.
+- **PRD KPI-08 Results**:
+  - **Hybrid Model ($\alpha=0.60$)**: **Macro P@5 = 0.6100** (exceeds $\ge 0.60$ PRD requirement).
+  - **Content-Only Baseline ($\alpha=1.00$)**: Macro P@5 = 0.6000.
+  - **Collaborative-Only Baseline ($\alpha=0.00$)**: Macro P@5 = 0.4800.
+  - **Random / Unranked Baseline**: Macro P@5 = 0.3290.
+- **Empirical Disclosure**: This evaluation uses synthetic user archetypes and catalog venues; it is **NOT evidence of real-user recommendation performance**.
+- **Sub-50ms SLA**: Recommendation generation latency measured over 100 iterations on SQLite in-memory:
+  - **Mean**: $14.328 \text{ ms}$
+  - **Median (P50)**: $13.920 \text{ ms}$
+  - **P95**: **$17.754 \text{ ms}$** (well within sub-50ms SLA threshold).
+
+---
+
+### 2.8 User Dashboard & Travel Preference Profile Engine (`app/services/dashboard_service.py`)
+Per **PRD Section 6.3 & FR-3.1**, the Personal Dashboard serves as the user's home base outside of an active planning session:
+1. **Deterministic Trip Categorization**:
+   - `activeTrips`: Trips where status is `drafting`, `live`, or `leader_disconnected`, and `endDate >= today`.
+   - `pastTrips`: Trips where `endDate < today` and status is not `finalized`.
+   - `finalizedTrips`: Trips where status is `finalized` or `finalizedAt` is non-null.
+   - `quickRejoinTrips`: Active trips where the user is an active, unmuted participant (`canRejoin == true`).
+2. **Aggregated Preference Profile**:
+   - Calculates running net affinity scores across all destination categories: $\text{NetScore}(c) = \text{Likes}(c) - \text{Dislikes}(c)$.
+   - Surfaces `favoredCategories` ($\text{NetScore} > 0$, sorted descending) and `dislikedCategories` ($\text{NetScore} < 0$, sorted ascending).
+   - Preserves user budget ceilings and declared dietary restrictions for cross-trip context.
+3. **Anti-Spoofing Interaction Logging (`POST /api/v1/interactions`)**:
+   - User identity is derived strictly from the verified JWT `sub` claim. If a client submits `userId` in the payload, the service verifies `payload.userId == current_user.id`, rejecting mismatches with `403 USER_IDENTITY_MISMATCH`.
+   - Appending interactions dynamically updates category net affinity and collaborative co-traveler signals without requiring an offline batch model retraining step.
+
+---
+
+### 2.9 Trip Session Analytics & Ledger Reconciliation Engine (`app/services/analytics_service.py`)
+Per **PRD Section 6.3 & FR-3.3**, post-trip analytics provide a complete planning report with 100% verifiable ledger reconciliation:
+1. **Tri-Partite Budget Accounting**:
+   - **Planned Expenditure**: Sum of scheduled `ItineraryItem` costs (using custom cost overrides or catalog venue prices).
+   - **Recorded Expenditure**: Sum of authoritative `BudgetRecord` entries committed to the financial ledger.
+   - **Allocated Expenditure**: Sum of all `BudgetSplit` allocations assigned to individual participants.
+   - **Planned-vs-Recorded Variance**: Explicitly reported as $\Delta = |\text{Planned} - \text{Recorded}|$ without conflating estimates with ledger entries.
+2. **Verifiable 100% Exact Decimal Ledger Audit**:
+   - Reconciles `recorded_expenditure` against `allocated_expenditure` and sum of participant shares.
+   - Generates an audit receipt with status:
+     - `RECONCILED`: $0.00$ variance, 100.0% reconciliation accuracy.
+     - `VARIANCE_DETECTED`: Discrepancy detected between records and splits.
+     - `INCOMPLETE_RECORDS`: Pinned items lack ledger records (`unrecordedItemIds`).
+3. **Planning Duration State Model**:
+   - Uses dedicated `Trip.finalized_at` timestamp (migration `0003_add_trip_finalized_at.py`).
+   - For finalized trips with `finalized_at`, $\text{Duration} = \text{finalized\_at} - \text{created\_at}$.
+   - For legacy finalized trips (`finalized_at is None`), falls back to maximum activity timestamp ($\max(\text{chat}, \text{items}, \text{records}, \text{created\_at})$). Never uses mutable `Trip.updated_at`.
+   - For active trips, computes running duration dynamically at query time against UTC now.
+4. **Historical Peak Concurrency Estimation**:
+   - Applies a **5-minute sliding inactivity window** across all timestamped mutations (`ChatMessage`, `ItineraryItem`, `ItemVote`, `BudgetRecord`, `TripMembership`).
+   - Sweeps timeline boundaries to determine the maximum simultaneous active planners.
+   - Strictly separates historical peak estimate from query-time live presence (`liveActivePlanners`).
+5. **AI Question Deduplication**:
+   - Ingests `chat_messages` where `msg_type == "ai_answer"`.
+   - Deduplicates by `metadata_json['requestId']` or `clientMessageId`; falls back to a 5-second same-user/same-question approximation window.
+
+---
+
+### 2.10 Frontend Application Architecture & State Machines (`frontend/src/`)
+Per **Milestone 6.4**, the React 18 + TypeScript frontend implements a robust, responsive user interface with strict state machine and security guarantees:
+1. **Authentication & Token Rotation Queue (`AuthContext.tsx`, `api.ts`)**:
+   - Manages short-lived JWT access tokens in memory and refresh tokens in secure storage.
+   - **Anti-Thundering-Herd Queue**: Intercepts HTTP 401 responses. While a token refresh is in flight, concurrent requests are placed into a pending resolution queue; once the refreshed token arrives, all queued requests execute with the new Bearer token without triggering cascading refresh calls.
+2. **War Room Currency State Machine (`WarRoomPage.tsx`)**:
+   - Avoids stale-render currency bugs when navigating between trips with different currencies (e.g. Tokyo JPY vs Lisbon EUR).
+   - Manages trip-associated currency state:
+     ```tsx
+     const [currencyState, setCurrencyState] = useState<{ tripId?: string; currency?: string }>({});
+     const tripCurrency = currencyState.tripId === tripId ? currencyState.currency : undefined;
+     ```
+   - Request sequence counters prevent out-of-order network responses from overwriting newer trip state.
+3. **Recommendation Rail & Optimistic Feedback (`RecommendationRail.tsx`, `RecommendationCard.tsx`)**:
+   - Displays ranked eligible candidates with server-provided recommendation reasons.
+   - Resolves trip currency via nullish precedence: `currency ?? currentTrip?.currency`.
+   - Implements optimistic UI affinity toggles: clicking like/dislike updates the UI immediately; if the API rejects, the component rolls back cleanly and displays an error alert.
+   - Provides a constraint rejection modal surfacing exact exclusion reasons (`BUDGET_CEILING_EXCEEDED`, `DIETARY_MISMATCH`, `HOURS_MISMATCH`).
+4. **Analytics Modal & Keyboard Focus Trap (`AnalyticsModal.tsx`)**:
+   - Integrates all 5 analytics cards in a responsive grid.
+   - Implements strict WAI-ARIA dialog semantics (`role="dialog"`, `aria-modal="true"`, `aria-labelledby`).
+   - Focus trap cycles Tab to first focusable element and Shift+Tab to last focusable element.
+   - Listens for Escape key to close dialog; locks body scroll while open; restores focus to triggering element upon exit.
+
 ---
 
 ## 3. Monorepo Directory Structure

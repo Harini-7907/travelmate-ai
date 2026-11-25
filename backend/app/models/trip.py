@@ -82,6 +82,9 @@ class Trip(Base):
     )
     max_participants: Mapped[int] = mapped_column(Integer, nullable=False, default=50)
     is_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    finalized_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now
     )

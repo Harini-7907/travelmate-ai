@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.database.session import get_db
 from app.models.user import User
+from app.schemas.analytics import TripAnalyticsResponse
 from app.schemas.trip import (
     InvitationCreateRequest,
     InvitationListResponse,
@@ -31,6 +32,7 @@ from app.services.trip_service import (
     update_trip_details,
     update_trip_member,
 )
+from app.services.analytics_service import get_trip_analytics_report
 
 router = APIRouter(prefix="/trips", tags=["Trip Room Management"])
 
@@ -74,6 +76,20 @@ def get_trip_endpoint(
     db: Session = Depends(get_db),
 ) -> TripResponse:
     return get_trip_details(db, trip_id, current_user)
+
+
+@router.get(
+    "/{trip_id}/analytics",
+    response_model=TripAnalyticsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get planning session analytics and verifiable 100% budget ledger audit",
+)
+def get_trip_analytics_endpoint(
+    trip_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TripAnalyticsResponse:
+    return get_trip_analytics_report(db, trip_id, current_user)
 
 
 @router.patch(

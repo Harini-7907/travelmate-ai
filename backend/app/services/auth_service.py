@@ -20,7 +20,11 @@ from app.schemas.auth import AuthTokenResponse, UserRegisterRequest, UserRespons
 
 
 def register_user(db: Session, payload: UserRegisterRequest) -> User:
-    """Register a new user after checking for email uniqueness and hashing password."""
+    """Register a new user after checking for email uniqueness and hashing password.
+
+    Public registration always creates a standard account with role 'planner'.
+    Client-supplied roles cannot influence created user privileges.
+    """
     existing = db.scalar(select(User).where(User.email == payload.email))
     if existing is not None:
         raise ConflictException(
@@ -32,7 +36,7 @@ def register_user(db: Session, payload: UserRegisterRequest) -> User:
         email=payload.email,
         password_hash=hash_password(payload.password),
         display_name=payload.display_name.strip(),
-        role=payload.role.value,
+        role=UserRole.PLANNER.value,
         budget_ceiling=payload.budget_ceiling,
         dietary_tags=list(payload.dietary_tags),
         is_active=True,
