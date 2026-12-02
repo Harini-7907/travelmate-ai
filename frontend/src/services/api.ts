@@ -19,18 +19,41 @@
  */
 
 import type {
+  AIConciergeAskRequest,
+  AIConciergeAskResponse,
   ApiErrorDetail,
   ApiErrorEnvelope,
   AuthTokenResponse,
+  BoardListResponse,
+  ChatHistoryResponse,
+  ChatMessageCreateRequest,
+  ChatMessageResponse,
+  DestinationVenuesResponse,
   HealthResponse,
   InteractionCreateRequest,
   InteractionResponse,
+  InvitationCreateRequest,
+  InvitationJoinRequest,
+  InvitationListResponse,
+  InvitationResponse,
+  ItineraryItemCreateRequest,
+  ItineraryItemLockRequest,
+  ItineraryItemMoveRequest,
+  ItineraryItemResponse,
+  ItineraryItemUpdateRequest,
+  JoinTripResponse,
   LoginRequest,
+  MemberListResponse,
   RecommendationQueryOptions,
   RecommendationRailResponse,
   RegisterRequest,
+  RoomSyncResponse,
   TokenRefreshRequest,
   TripAnalyticsResponse,
+  TripBudgetSummaryResponse,
+  TripConflictsResponse,
+  TripCreateRequest,
+  TripResponse,
   UserDashboardResponse,
   UserResponse,
   WsTicketResponse,
@@ -455,6 +478,18 @@ class ApiClient {
   }
 
   /**
+   * Create a new Trip Room.
+   * Creator automatically becomes Trip Leader.
+   * POST /api/v1/trips
+   */
+  public async createTrip(payload: TripCreateRequest): Promise<TripResponse> {
+    return this.request<TripResponse>('/trips', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  /**
    * Request a short-lived single-use WebSocket authentication ticket for a Trip Room.
    */
   public async getWsTicket(tripId: string): Promise<WsTicketResponse> {
@@ -513,6 +548,292 @@ class ApiClient {
    */
   public async getHealth(): Promise<HealthResponse> {
     return this.request<HealthResponse>('/health', { skipAuth: true });
+  }
+
+  // ==========================================================================
+  // Collaborative Day-by-Day Itinerary Board Operations
+  // ==========================================================================
+
+  /**
+   * Retrieve details for a specific Trip Room (dates, leader, role, destination).
+   * GET /api/v1/trips/{tripId}
+   */
+  public async getTrip(tripId: string): Promise<TripResponse> {
+    return this.request<TripResponse>(`/trips/${encodeURIComponent(tripId)}`);
+  }
+
+  /**
+   * List all itinerary items on a Trip Room's collaborative board.
+   * GET /api/v1/trips/{tripId}/items
+   */
+  public async getBoardItems(tripId: string): Promise<BoardListResponse> {
+    return this.request<BoardListResponse>(`/trips/${encodeURIComponent(tripId)}/items`);
+  }
+
+  /**
+   * Add a new itinerary item pinned to a dayIndex and catalog venue.
+   * POST /api/v1/trips/{tripId}/items
+   */
+  public async createBoardItem(
+    tripId: string,
+    payload: ItineraryItemCreateRequest
+  ): Promise<ItineraryItemResponse> {
+    return this.request<ItineraryItemResponse>(`/trips/${encodeURIComponent(tripId)}/items`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  /**
+   * Edit an existing itinerary item with optimistic concurrency (expectedVersion).
+   * PATCH /api/v1/trips/{tripId}/items/{itemId}
+   */
+  public async updateBoardItem(
+    tripId: string,
+    itemId: string,
+    payload: ItineraryItemUpdateRequest
+  ): Promise<ItineraryItemResponse> {
+    return this.request<ItineraryItemResponse>(
+      `/trips/${encodeURIComponent(tripId)}/items/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  /**
+   * Move an itinerary item to a new day or time slot with optimistic concurrency.
+   * PATCH /api/v1/trips/{tripId}/items/{itemId}/move
+   */
+  public async moveBoardItem(
+    tripId: string,
+    itemId: string,
+    payload: ItineraryItemMoveRequest
+  ): Promise<ItineraryItemResponse> {
+    return this.request<ItineraryItemResponse>(
+      `/trips/${encodeURIComponent(tripId)}/items/${encodeURIComponent(itemId)}/move`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  /**
+   * Delete an itinerary item from the collaborative board.
+   * DELETE /api/v1/trips/{tripId}/items/{itemId}?overrideLock={overrideLock}
+   */
+  public async deleteBoardItem(
+    tripId: string,
+    itemId: string,
+    overrideLock: boolean = false
+  ): Promise<{ status: string; itemId: string; tripId?: string }> {
+    const query = overrideLock ? '?overrideLock=true' : '';
+    return this.request<{ status: string; itemId: string; tripId?: string }>(
+      `/trips/${encodeURIComponent(tripId)}/items/${encodeURIComponent(itemId)}${query}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  }
+
+  /**
+   * Lock or unlock an itinerary item (Trip Leader or Admin only).
+   * POST /api/v1/trips/{tripId}/items/{itemId}/lock
+   */
+  public async lockBoardItem(
+    tripId: string,
+    itemId: string,
+    payload: ItineraryItemLockRequest
+  ): Promise<ItineraryItemResponse> {
+    return this.request<ItineraryItemResponse>(
+      `/trips/${encodeURIComponent(tripId)}/items/${encodeURIComponent(itemId)}/lock`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  /**
+   * List catalog venues for a destination to populate activity options.
+   * GET /api/v1/destinations/{destination}/venues
+   */
+  public async getDestinationVenues(
+    destination: string,
+    near?: string,
+    radiusKm?: number
+  ): Promise<DestinationVenuesResponse> {
+    const params = new URLSearchParams();
+    if (near) params.set('near', near);
+    if (radiusKm !== undefined) params.set('radiusKm', String(radiusKm));
+    const queryStr = params.toString() ? `?${params.toString()}` : '';
+    return this.request<DestinationVenuesResponse>(
+      `/destinations/${encodeURIComponent(destination)}/venues${queryStr}`
+    );
+  }
+
+  /**
+   * Synchronize room state, board items, and missed events upon reconnection.
+   * GET /api/v1/trips/{tripId}/sync
+   */
+  public async getTripSync(
+    tripId: string,
+    lastSequence?: number
+  ): Promise<RoomSyncResponse> {
+    const queryStr = lastSequence !== undefined ? `?lastSequence=${lastSequence}` : '';
+    return this.request<RoomSyncResponse>(
+      `/trips/${encodeURIComponent(tripId)}/sync${queryStr}`
+    );
+  }
+
+  /**
+   * Retrieve authoritative 100%-accurate Decimal budget summary, expenditure, and personal headroom.
+   * GET /api/v1/trips/{tripId}/budget
+   */
+  public async getTripBudget(tripId: string): Promise<TripBudgetSummaryResponse> {
+    return this.request<TripBudgetSummaryResponse>(
+      `/trips/${encodeURIComponent(tripId)}/budget`
+    );
+  }
+
+  /**
+   * Retrieve active schedule overlaps, budget breaches, and resolved conflict history.
+   * GET /api/v1/trips/{tripId}/conflicts
+   */
+  public async getTripConflicts(tripId: string): Promise<TripConflictsResponse> {
+    return this.request<TripConflictsResponse>(
+      `/trips/${encodeURIComponent(tripId)}/conflicts`
+    );
+  }
+
+  // ==========================================================================
+  // Real-Time Group Chat & Grounded AI Concierge Endpoints
+  // ==========================================================================
+
+  /**
+   * Retrieve paginated group chat history for a Trip Room.
+   * GET /api/v1/trips/{tripId}/chat?limit={limit}&offset={offset}
+   */
+  public async getChatHistory(
+    tripId: string,
+    limit: number = 50,
+    offset: number = 0
+  ): Promise<ChatHistoryResponse> {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    return this.request<ChatHistoryResponse>(
+      `/trips/${encodeURIComponent(tripId)}/chat?${params.toString()}`
+    );
+  }
+
+  /**
+   * Persist and broadcast a group chat message to all connected room participants.
+   * POST /api/v1/trips/{tripId}/chat
+   */
+  public async sendChatMessage(
+    tripId: string,
+    payload: ChatMessageCreateRequest
+  ): Promise<ChatMessageResponse> {
+    return this.request<ChatMessageResponse>(
+      `/trips/${encodeURIComponent(tripId)}/chat`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  /**
+   * Query the grounded AI Concierge for hard-constraint-verified recommendations.
+   * Backend persists the answer into chat_messages and broadcasts trip.ai.suggestion.
+   * POST /api/v1/trips/{tripId}/ai/ask
+   */
+  public async askAiConcierge(
+    tripId: string,
+    payload: AIConciergeAskRequest
+  ): Promise<AIConciergeAskResponse> {
+    return this.request<AIConciergeAskResponse>(
+      `/trips/${encodeURIComponent(tripId)}/ai/ask`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  // ============================================================================
+  // Trip Invitations & Join-by-Code Endpoints
+  // ============================================================================
+
+  /**
+   * Retrieve invitations and active invite code for a Trip Room.
+   * Backend masks sensitive codes/emails for non-leader members.
+   * GET /api/v1/trips/{tripId}/invitations
+   */
+  public async getTripInvitations(tripId: string): Promise<InvitationListResponse> {
+    return this.request<InvitationListResponse>(
+      `/trips/${encodeURIComponent(tripId)}/invitations`
+    );
+  }
+
+  /**
+   * Create a new invitation or regenerate the room's invitation code (Leader/Admin only).
+   * POST /api/v1/trips/{tripId}/invitations
+   */
+  public async createOrRegenerateInvitation(
+    tripId: string,
+    payload: InvitationCreateRequest = {}
+  ): Promise<InvitationResponse> {
+    return this.request<InvitationResponse>(
+      `/trips/${encodeURIComponent(tripId)}/invitations`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  /**
+   * Revoke an existing invitation (Leader/Admin only).
+   * DELETE /api/v1/trips/{tripId}/invitations/{invitationId}
+   */
+  public async revokeInvitation(
+    tripId: string,
+    invitationId: string
+  ): Promise<InvitationResponse> {
+    return this.request<InvitationResponse>(
+      `/trips/${encodeURIComponent(tripId)}/invitations/${encodeURIComponent(invitationId)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  }
+
+  /**
+   * Validate an invitation code and join the corresponding Trip Room.
+   * POST /api/v1/invitations/join
+   */
+  public async joinTripByCode(
+    payload: InvitationJoinRequest
+  ): Promise<JoinTripResponse> {
+    return this.request<JoinTripResponse>('/invitations/join', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  /**
+   * List participants in a Trip Room.
+   * GET /api/v1/trips/{tripId}/members
+   */
+  public async getTripMembers(tripId: string): Promise<MemberListResponse> {
+    return this.request<MemberListResponse>(
+      `/trips/${encodeURIComponent(tripId)}/members`
+    );
   }
 }
 

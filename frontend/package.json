@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --test --experimental-strip-types tests/auth_and_api_client.test.ts tests/dashboard_and_rejoin.test.ts tests/recommendation_and_interactions.test.ts tests/analytics_visualization.test.ts tests/analytics_modal.test.ts",
+    "test": "node --test --experimental-strip-types tests/auth_and_api_client.test.ts tests/dashboard_and_rejoin.test.ts tests/recommendation_and_interactions.test.ts tests/analytics_visualization.test.ts tests/analytics_modal.test.ts tests/create_trip.test.ts tests/itinerary_canvas.test.ts tests/responsive_navigation.test.ts tests/war_room_live_panels.test.ts tests/chat_and_concierge.test.ts tests/invitations_and_join.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

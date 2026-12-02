@@ -1,0 +1,75 @@
+# =============================================================================
+# TRAVELMATE AI — Isolated Local Infrastructure Compose Configuration
+# Provisions ONLY PostgreSQL 16 + PostGIS 3.4 + pgvector and Redis 7.2
+# =============================================================================
+
+services:
+  postgres:
+    build:
+      context: ./backend
+      dockerfile: docker/Dockerfile.postgres-infra
+    image: travelmate/postgres-infra:16-3.4
+    container_name: travelmate-postgres-infra
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${INFRA_POSTGRES_USER:-travelmate_dev}
+      POSTGRES_PASSWORD: ${INFRA_POSTGRES_PASSWORD:?Required infrastructure database password}
+      POSTGRES_DB: ${INFRA_POSTGRES_DB:-travelmate_infra_dev}
+    ports:
+      - "127.0.0.1:${INFRA_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - travelmate_infra_postgres_data:/var/lib/postgresql/data
+      - ./backend/docker/init-extensions.sql:/docker-entrypoint-initdb.d/01-init-extensions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-travelmate_dev} -d $${POSTGRES_DB:-travelmate_infra_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - travelmate-infra-network
+
+  redis:
+    image: redis:7.2.7-alpine
+    container_name: travelmate-redis-infra
+    restart: unless-stopped
+    command: >
+      sh -c '
+        if [ -n "$${INFRA_REDIS_PASSWORD}" ]; then
+          exec redis-server --appendonly yes --requirepass "$${INFRA_REDIS_PASSWORD}"
+        else
+          exec redis-server --appendonly yes
+        fi
+      '
+    environment:
+      INFRA_REDIS_PASSWORD: ${INFRA_REDIS_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${INFRA_REDIS_PORT:-6379}:6379"
+    volumes:
+      - travelmate_infra_redis_data:/data
+    healthcheck:
+      test: >
+        sh -c '
+          if [ -n "$${INFRA_REDIS_PASSWORD}" ]; then
+            redis-cli -a "$${INFRA_REDIS_PASSWORD}" ping | grep -q PONG
+          else
+            redis-cli ping | grep -q PONG
+          fi
+        '
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - travelmate-infra-network
+
+networks:
+  travelmate-infra-network:
+    name: travelmate-infra-network
+    driver: bridge
+
+volumes:
+  travelmate_infra_postgres_data:
+    name: travelmate_infra_postgres_data
+  travelmate_infra_redis_data:
+    name: travelmate_infra_redis_data

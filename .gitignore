@@ -31,6 +31,8 @@ pnpm-debug.log*
 .env
 .env.*
 !.env.example
+!.env.infrastructure.example
+!.env.production.example
 backend/.env
 frontend/.env
 
@@ -45,3 +47,32 @@ Thumbs.db
 # Docker volumes / local DB data
 postgres_data/
 redis_data/
+
+# Local SQLite databases & disposable test runtimes (NEVER commit user/demo DBs)
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+backend/.test_runtime/
+
+# TypeScript incremental build caches
+*.tsbuildinfo
+
+# Logs
+*.log
+logs/
+
+# Temporary browser profiles & test artifacts
+*_profile/
+browser_profiles/
+.playwright/
+playwright-report/
+test-results/

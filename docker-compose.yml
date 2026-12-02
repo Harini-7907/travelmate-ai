@@ -1,12 +1,11 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgis/postgis:16-3.4
     container_name: travelmate-postgres
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
@@ -43,12 +42,13 @@ services:
     container_name: travelmate-backend
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8001}:8001"
     volumes:
       - ./backend:/app
       - ./data:/app/data:ro
@@ -65,7 +65,8 @@ services:
     container_name: travelmate-frontend
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     ports:
       - "5173:5173"
     volumes:

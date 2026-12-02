@@ -1,0 +1,19 @@
+sequenceDiagram
+    actor Leader as User 1 (Leader — Context 1)
+    actor Planner as User 2 (Planner — Context 2)
+    participant API as FastAPI + DB
+    participant WS as In-Memory ConnectionManager (1 Worker)
+
+    Leader->>WS: Connected to /api/v1/ws/trips/{tripId} (Live)
+    Planner->>API: POST /api/v1/invitations/join { inviteCode: "AB-TML2" }
+    API-->>Planner: 200 OK (Assigned role: planner)
+    Planner->>WS: Connect with single-use ticket -> receives trip.sync.state
+
+    Planner->>API: POST /api/v1/trips/{tripId}/chat { body, clientMessageId }
+    API->>API: Commit ChatMessage row to DB
+    API->>WS: broadcast_to_room(tripId, "trip.chat.message", msg)
+    API-->>Planner: 201 Created (deduplicated by clientMessageId)
+    WS-->>Planner: trip.chat.message (ignored duplicate)
+    WS-->>Leader: trip.chat.message (rendered live without reload)
+
+    Note over Leader,WS: Concurrent item move with stale expectedVersion returns 409 + currentItem

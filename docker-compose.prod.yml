@@ -1,0 +1,117 @@
+# =============================================================================
+# TRAVELMATE AI — Production Docker Compose Orchestration
+# Full-Stack Deployment: PostgreSQL + PostGIS, Redis, FastAPI (single worker), Nginx
+# =============================================================================
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: travelmate-postgres-prod
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-travelmate_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Required production database password}
+      POSTGRES_DB: ${POSTGRES_DB:-travelmate_prod}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+      - ./backend/docker/init-extensions.sql:/docker-entrypoint-initdb.d/01-init-extensions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-travelmate_admin} -d $${POSTGRES_DB:-travelmate_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - travelmate-internal
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: travelmate-redis-prod
+    restart: always
+    command: >
+      sh -c '
+        if [ -n "$${REDIS_PASSWORD}" ]; then
+          exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"
+        else
+          exec redis-server --appendonly yes
+        fi
+      '
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_prod_data:/data
+    healthcheck:
+      test: >
+        sh -c '
+          if [ -n "$${REDIS_PASSWORD}" ]; then
+            REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -q PONG
+          else
+            redis-cli ping | grep -q PONG
+          fi
+        '
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - travelmate-internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.prod
+    container_name: travelmate-backend-prod
+    restart: always
+    environment:
+      APP_ENV: production
+      DEBUG: "false"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-travelmate_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-travelmate_prod}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-travelmate_admin}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-travelmate_prod}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Required production JWT secret key (minimum 32 bytes)}
+      ACCESS_TOKEN_EXPIRE_MINUTES: 60
+      REFRESH_TOKEN_EXPIRE_DAYS: 7
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-gpt-4o-mini}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost,http://localhost:80,http://127.0.0.1}
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - travelmate-internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    container_name: travelmate-frontend-prod
+    restart: always
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - travelmate-internal
+
+networks:
+  travelmate-internal:
+    driver: bridge
+
+volumes:
+  postgres_prod_data:
+  redis_prod_data:

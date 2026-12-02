@@ -1,0 +1,7 @@
+flowchart LR
+    S1["1. JWT Auth,<br/>Anti-Spoofing &<br/>Room Membership"] --> S2["2. Deterministic<br/>NL Parser<br/>(EUR-Only Safety)"]
+    S2 --> S3["3. Trip-Scoped<br/>Anchor Resolution"]
+    S3 --> S4["4. 384-Dim Lexical<br/>RAG Retrieval<br/>(lisbon.json)"]
+    S4 --> S5["5. Hard-Constraint<br/>Filter (Budget, Diet,<br/>Hours+30m, Geo)"]
+    S5 --> S6["6. 40/30/30<br/>Weighted Ranker"]
+    S6 --> S7["7. Grounded Synthesis<br/>+ ID Guard -> DB Commit<br/>-> WS Broadcast"]

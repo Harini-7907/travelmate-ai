@@ -134,3 +134,27 @@ def test_openapi_schema_endpoint(client: TestClient) -> None:
     ]
     for path in expected_paths:
         assert path in schema["paths"], f"Missing expected route in OpenAPI schema: {path}"
+
+
+def test_health_live_and_ready_probes(client: TestClient) -> None:
+    """Verify Kubernetes liveness and readiness probe endpoints."""
+    live_res = client.get("/api/v1/health/live")
+    assert live_res.status_code == 200
+    assert live_res.json()["status"] == "alive"
+
+    ready_res = client.get("/api/v1/health/ready")
+    assert ready_res.status_code == 200
+    assert ready_res.json()["status"] == "ready"
+
+
+def test_production_security_headers_and_correlation_id(client: TestClient) -> None:
+    """Verify that responses include production security headers and correlation tracking."""
+    res = client.get("/api/v1/health", headers={"X-Correlation-ID": "test-corr-123"})
+    assert res.status_code == 200
+    assert res.headers.get("X-Correlation-ID") == "test-corr-123"
+    assert "X-Process-Time" in res.headers
+    assert res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert res.headers.get("X-Frame-Options") == "DENY"
+    assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert "geolocation=()" in res.headers.get("Permissions-Policy", "")
+

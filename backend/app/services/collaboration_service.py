@@ -42,6 +42,11 @@ from app.schemas.collaboration import (
     VoteResolveRequest,
     VoteStateResponse,
 )
+from app.services.spatial_service import (
+    build_point_expression,
+    find_venues_within_radius,
+    is_postgres_session,
+)
 from app.websocket.manager import ws_manager
 
 
@@ -142,6 +147,11 @@ def create_venue(
         hours_close=payload.hours_close,
         lat=payload.lat,
         lng=payload.lng,
+        coordinates=(
+            build_point_expression(payload.lng, payload.lat)
+            if is_postgres_session(db)
+            else None
+        ),
         rating=payload.rating,
         description=payload.description.strip(),
     )
@@ -162,13 +172,10 @@ def list_destination_venues(
     near: Optional[str] = None,
     radius_km: float = 2.0,
 ) -> DestinationVenuesResponse:
-    """Return venues for a destination, optionally filtered by proximity (PRD Section 7.3.2)."""
-    venues = db.scalars(
-        select(Venue).where(
-            func.lower(Venue.destination) == destination.strip().lower()
-        )
-    ).all()
+    """Return venues for a destination, optionally filtered by proximity (PRD Section 7.3.2).
 
+    Uses PostGIS ST_DWithin on PostgreSQL and falls back to Haversine on SQLite.
+    """
     if near:
         try:
             lat_str, lng_str = near.split(",", 1)
@@ -180,11 +187,20 @@ def list_destination_venues(
                 error_code="INVALID_COORDINATES",
             ) from exc
 
-        venues = [
-            v
-            for v in venues
-            if _haversine_km(anchor_lat, anchor_lng, v.lat, v.lng) <= radius_km
-        ]
+        matches = find_venues_within_radius(
+            db,
+            latitude=anchor_lat,
+            longitude=anchor_lng,
+            radius_km=radius_km,
+            destination=destination,
+        )
+        venues = [v for v, _ in matches]
+    else:
+        venues = db.scalars(
+            select(Venue).where(
+                func.lower(Venue.destination) == destination.strip().lower()
+            )
+        ).all()
 
     return DestinationVenuesResponse(
         destination=destination,
@@ -247,11 +263,12 @@ def serialize_itinerary_item(item: ItineraryItem) -> ItineraryItemResponse:
 
 def _validate_day_index_for_trip(trip: Trip, day_index: int) -> None:
     trip_days = (trip.end_date - trip.start_date).days + 1
-    if day_index < 0 or day_index > trip_days:
+    if trip_days <= 0 or day_index < 0 or day_index >= trip_days:
+        max_valid_day = max(0, trip_days - 1)
         raise AppException(
             message=(
                 f"dayIndex {day_index} is outside the trip's valid day range "
-                f"(0 to {trip_days})."
+                f"(0 to {max_valid_day})."
             ),
             error_code="INVALID_DAY_INDEX",
         )

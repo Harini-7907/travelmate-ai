@@ -1,0 +1,35 @@
+flowchart TB
+    subgraph ClientLayer["1. CLIENT LAYER — React 18 + TypeScript + Vite (:5173 dev / Nginx :80 prod)"]
+        DashUI["DashboardPage<br/>Preference Profile, Trip Cards, JoinTripModal, RecommendationRail"]
+        WarRoomUI["WarRoomPage<br/>DayByDayCanvas, TripInvitationPanel, BudgetSummaryPanel,<br/>ConflictDetectorPanel, ChatAndConciergePanel, AnalyticsModal"]
+    end
+
+    subgraph GatewayLayer["2. APPLICATION API & REAL-TIME GATEWAY — FastAPI (:8001, Single Worker)"]
+        REST["Versioned REST API (/api/v1)<br/>Auth/RBAC, Trips, Invitations, Board, Budget, Conflicts, AI, Analytics, Admin"]
+        WSGateway["WebSocket Gateway (/api/v1/ws/trips/{tripId})<br/>In-Memory ConnectionManager, Single-Use Tickets, Event Sequencing"]
+    end
+
+    subgraph AIEngineLayer["3. AI CONCIERGE & LOGISTICS ENGINE (backend/app/ai_engine/)"]
+        RAG["384-Dim Lexical Retrieval Baseline<br/>(LexicalHashingVectorizer + lisbon.json)"]
+        Constraints["Deterministic Hard-Constraint Matcher<br/>(Budget, Dietary Superset, Hours + 30m Buffer, Proximity)"]
+        Ranker["40/30/30 Weighted Ranker & Grounded Synthesizer<br/>(Deterministic Mode or Optional Hosted LLM + ID Guard)"]
+        ConflictDet["Proactive Conflict Detector<br/>(Schedule Overlaps & Budget Breaches)"]
+        RecEngine["Hybrid Recommendation Engine<br/>(Content Similarity + Co-Traveler Collaborative Filtering)"]
+    end
+
+    subgraph DomainLayer["4. CORE DOMAIN SERVICES (backend/app/services/)"]
+        CoreSvc["TripService, AuthService, CollaborationService,<br/>BudgetService (Decimal), SpatialService (PostGIS/Haversine),<br/>DashboardService, AnalyticsService"]
+    end
+
+    subgraph PersistenceLayer["5. PERSISTENCE & PROVISIONED INFRASTRUCTURE"]
+        ActiveDB[("Active Runtime DB<br/>SQLite (Local Dev/Tests) or<br/>PostgreSQL 16 + PostGIS 3.4 (Verified)")]
+        ProvisionedInfra[("Provisioned in Docker Only — Not Wired at Runtime<br/>pgvector 0.8.6 & Redis 7.2.7")]
+    end
+
+    DashUI & WarRoomUI -- "HTTP REST + Bearer JWT" --> REST
+    WarRoomUI -- "WebSocket + Single-Use Ticket" --> WSGateway
+    REST --> CoreSvc & AIEngineLayer
+    WSGateway --> CoreSvc & ConflictDet & Ranker
+    RAG --> Constraints --> Ranker
+    CoreSvc & AIEngineLayer --> ActiveDB
+    ProvisionedInfra -. "Provisioned & Healthy in docker-compose.infrastructure.yml<br/>(Deferred for Post-Submission Runtime Integration)" .- GatewayLayer

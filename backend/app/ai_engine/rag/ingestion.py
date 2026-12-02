@@ -16,6 +16,7 @@ from app.ai_engine.rag.retriever import (
 )
 from app.models.destination import Destination, Venue, VenueDietaryTag
 from app.schemas.auth import ALLOWED_DIETARY_TAGS
+from app.services.spatial_service import build_point_expression, is_postgres_session
 
 
 def _slugify(value: str) -> str:
@@ -158,6 +159,7 @@ def ingest_destination_dataset(
 
     inserted_count = 0
     updated_count = 0
+    use_postgis = is_postgres_session(db)
 
     for entry in payload.venues:
         venue = db.scalar(
@@ -184,6 +186,11 @@ def ingest_destination_dataset(
                 hours_close=entry.hours.close,
                 lat=entry.coordinates.lat,
                 lng=entry.coordinates.lng,
+                coordinates=(
+                    build_point_expression(entry.coordinates.lng, entry.coordinates.lat)
+                    if use_postgis
+                    else None
+                ),
                 rating=entry.rating,
                 description=entry.description.strip(),
             )
@@ -205,6 +212,10 @@ def ingest_destination_dataset(
             venue.hours_close = entry.hours.close
             venue.lat = entry.coordinates.lat
             venue.lng = entry.coordinates.lng
+            if use_postgis:
+                venue.coordinates = build_point_expression(
+                    entry.coordinates.lng, entry.coordinates.lat
+                )
             venue.rating = entry.rating
             venue.description = entry.description.strip()
             venue.dietary_tag_rows.clear()

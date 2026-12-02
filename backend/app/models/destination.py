@@ -5,6 +5,7 @@ from datetime import datetime, time, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from geoalchemy2 import Geometry
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
@@ -97,6 +98,14 @@ class Venue(Base):
     hours_close: Mapped[time] = mapped_column(Time, nullable=False)
     lat: Mapped[float] = mapped_column(Float, nullable=False)
     lng: Mapped[float] = mapped_column(Float, nullable=False)
+    coordinates: Mapped[Optional[Any]] = mapped_column(
+        Text().with_variant(
+            Geometry(geometry_type="POINT", srid=4326, spatial_index=False),
+            "postgresql",
+        ),
+        nullable=True,
+        deferred=True,
+    )
     rating: Mapped[float] = mapped_column(Float, nullable=False, default=4.5)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     embedding: Mapped[Optional[List[float]]] = mapped_column(JSON, nullable=True)

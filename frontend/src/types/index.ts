@@ -141,6 +141,7 @@ export interface WebSocketEnvelope<TPayload = Record<string, unknown>> {
   tripId: string;
   payload: TPayload;
   ts: number;
+  sequence?: number;
 }
 
 export interface WsTicketResponse {
@@ -180,9 +181,12 @@ export interface TripListResponse {
 }
 
 export interface TripMemberResponse {
+  tripId?: string;
   userId: string;
+  email?: string;
   displayName: string;
-  role: UserRole;
+  roomRole: UserRole;
+  role?: UserRole;
   personalBudgetCeiling?: number | null;
   weightShare: number;
   isMuted: boolean;
@@ -199,12 +203,57 @@ export interface TripCreateRequest {
   maxParticipants?: number;
 }
 
+export type InvitationStatus =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'expired'
+  | 'revoked';
+
+export type InvitableRole = 'planner' | 'viewer';
+
+export interface InvitationCreateRequest {
+  assignedRole?: InvitableRole;
+  inviteeEmail?: string | null;
+  expiresInHours?: number;
+  expiresAt?: string;
+  regenerate?: boolean;
+}
+
+export interface InvitationJoinRequest {
+  inviteCode: string;
+}
+
 export interface InvitationResponse {
   id: string;
   tripId: string;
   code?: string | null;
   assignedRole: UserRole;
-  status: string;
+  status: InvitationStatus;
+  inviteeEmail?: string | null;
+  invitedByUserId?: string;
+  expiresAt?: string | null;
+  createdAt?: string;
+}
+
+export interface InvitationListResponse {
+  tripId: string;
+  activeInviteCode?: string | null;
+  invitations: InvitationResponse[];
+}
+
+export interface JoinTripResponse {
+  tripId: string;
+  membership: TripMemberResponse;
+  trip: TripResponse;
+}
+
+export interface MemberListResponse {
+  tripId: string;
+  leaderUserId: string;
+  participantCount: number;
+  maxParticipants: number;
+  members: TripMemberResponse[];
 }
 
 // ============================================================================
@@ -389,10 +438,15 @@ export function formatPricePerPerson(
  * and isAmountAvailable false, clearly representing missing financial information.
  */
 export function formatCurrencyAmount(
-  amount?: number | null,
+  amount?: number | string | null,
   currency?: string | null
 ): FormattedPriceResult {
-  if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+  const numericAmount =
+    typeof amount === 'string' && amount.trim() !== ''
+      ? Number(amount)
+      : amount;
+
+  if (typeof numericAmount !== 'number' || !Number.isFinite(numericAmount)) {
     return {
       formattedPrice: 'N/A',
       isCurrencyAvailable: isValidIsoCurrencyCode(currency),
@@ -400,7 +454,7 @@ export function formatCurrencyAmount(
     };
   }
 
-  const normalizedAmount = Object.is(amount, -0) ? 0 : amount;
+  const normalizedAmount = Object.is(numericAmount, -0) ? 0 : numericAmount;
   const result = formatPricePerPerson(normalizedAmount, currency);
   return result ?? {
     formattedPrice: normalizedAmount.toFixed(2),
@@ -572,3 +626,365 @@ export interface TripAnalyticsResponse {
   budgetAccounting: BudgetAccounting;
   ledgerAudit: LedgerAuditReceipt;
 }
+
+// ============================================================================
+// Collaborative Itinerary Board Types (backend/app/schemas/collaboration.py)
+// ============================================================================
+
+export type SplitType = 'even' | 'weighted' | 'custom';
+
+export interface VenueOperatingHours {
+  open: string;
+  close: string;
+}
+
+export interface VenueResponse {
+  id: string;
+  venueId: string;
+  destination: string;
+  name: string;
+  category: string;
+  pricePerPerson: number;
+  dietaryTags: string[];
+  hours: VenueOperatingHours;
+  coordinates: Coordinates;
+  rating: number;
+  description: string;
+}
+
+export interface DestinationVenuesResponse {
+  destination: string;
+  venues: VenueResponse[];
+}
+
+export interface ItineraryItemResponse {
+  id: string;
+  itemId: string;
+  tripId: string;
+  venueId: string;
+  venueName: string;
+  venueCategory: string;
+  pricePerPerson: number;
+  dayIndex: number;
+  startTime: string; // "HH:MM"
+  endTime: string; // "HH:MM"
+  lifecycleStage: LifecycleStage;
+  positionVersion: number;
+  splitType: SplitType;
+  customCostOverride?: number | null;
+  pinnedByUserId?: string | null;
+  voteClosesAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BoardListResponse {
+  tripId: string;
+  items: ItineraryItemResponse[];
+  total: number;
+}
+
+export interface ItineraryItemCreateRequest {
+  venueId: string;
+  dayIndex: number;
+  startTime: string; // "HH:MM"
+  endTime: string; // "HH:MM"
+  splitType?: SplitType;
+  customCostOverride?: number | null;
+  notes?: string | null;
+  clientRequestId?: string | null;
+}
+
+export interface ItineraryItemUpdateRequest {
+  expectedVersion: number;
+  venueId?: string;
+  dayIndex?: number;
+  startTime?: string;
+  endTime?: string;
+  splitType?: SplitType;
+  customCostOverride?: number | null;
+  overrideLock?: boolean;
+  clientRequestId?: string | null;
+}
+
+export interface ItineraryItemMoveRequest {
+  expectedVersion: number;
+  dayIndex: number;
+  startTime: string;
+  endTime: string;
+  overrideLock?: boolean;
+  clientRequestId?: string | null;
+}
+
+export interface ItineraryItemLockRequest {
+  locked: boolean;
+  expectedVersion?: number | null;
+}
+
+export interface ItineraryConflictDetails {
+  itemId?: string;
+  expectedVersion?: number;
+  currentVersion?: number;
+  currentItem?: ItineraryItemResponse;
+}
+
+export interface PresenceParticipant {
+  userId: string;
+  displayName: string;
+  roomRole: UserRole;
+  isOnline: boolean;
+  connectionCount: number;
+}
+
+export interface RoomSyncResponse {
+  tripId: string;
+  board: BoardListResponse | ItineraryItemResponse[];
+  recentChat?: ChatMessageResponse[];
+  chat?: unknown;
+  presence?: {
+    tripId: string;
+    participantCount: number;
+    leaderOnline: boolean;
+    activeParticipants: PresenceParticipant[];
+  };
+  missedEvents?: Array<{ sequence: number; event: string; payload: unknown; timestamp: string }>;
+  currentSequence: number;
+  syncedAt?: string;
+}
+
+// ============================================================================
+// Real-time Deterministic Budget Summary & Splits (backend/app/services/budget_service.py)
+// ============================================================================
+
+export interface ParticipantBudgetSchema {
+  userId: string;
+  displayName: string;
+  roomRole: UserRole;
+  weightShare: number | string;
+  allocatedAmount: number | string;
+  personalBudgetCeiling: number | string;
+  remainingPersonalHeadroom: number | string;
+  overBudgetAmount: number | string;
+  isPersonalBudgetBreached: boolean;
+}
+
+export interface ItemBudgetBreakdownSchema {
+  itemId: string;
+  venueId: string;
+  venueName: string;
+  dayIndex: number;
+  splitType: SplitType;
+  totalItemCost: number | string;
+  allocations: Record<string, number | string>;
+}
+
+export interface TripBudgetSummaryResponse {
+  tripId: string;
+  currency: string;
+  totalBudget: number | string;
+  totalScheduledExpenditure: number | string;
+  remainingGroupBudget: number | string;
+  groupOverBudgetAmount: number | string;
+  isGroupBudgetBreached: boolean;
+  allocationMethod: string;
+  participantCount: number;
+  participants: ParticipantBudgetSchema[];
+  itemBreakdowns: ItemBudgetBreakdownSchema[];
+}
+
+// ============================================================================
+// Proactive Conflict Detection Types (backend/app/ai_engine/conflict_detection/detector.py)
+// ============================================================================
+
+export type ConflictType = 'overlap' | 'budgetBreach' | (string & {});
+
+export interface ConflictRecordResponse {
+  conflictId: string;
+  fingerprint: string;
+  conflictType: ConflictType;
+  status: 'active' | 'resolved' | (string & {});
+  itemIds: string[];
+  participantIds: string[];
+  dayIndex?: number | null;
+  message: string;
+  details: Record<string, unknown>;
+  detectedAt: string;
+  resolvedAt?: string | null;
+}
+
+export interface TripConflictsResponse {
+  tripId: string;
+  activeConflictCount: number;
+  resolvedConflictCount: number;
+  activeConflicts: ConflictRecordResponse[];
+  resolvedConflicts: ConflictRecordResponse[];
+  detectionLatencyMs: number;
+}
+
+// ============================================================================
+// Real-Time Group Chat Types (backend/app/schemas/collaboration.py)
+// ============================================================================
+
+export type ChatMessageType = 'chat' | 'ai_answer' | 'system' | 'conflict' | (string & {});
+
+export interface ChatMessageCreateRequest {
+  body: string;
+  clientMessageId?: string | null;
+  reactions?: Record<string, number>;
+}
+
+export interface ChatMessageResponse {
+  id: string;
+  messageId: string;
+  tripId: string;
+  userId?: string | null;
+  senderName: string;
+  msgType: ChatMessageType;
+  body: string;
+  metadata: Record<string, unknown>;
+  ts: number;
+  tsSeconds: number;
+  timestamp: string;
+  createdAt: string;
+}
+
+export interface ChatHistoryResponse {
+  tripId: string;
+  messages: ChatMessageResponse[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+// ============================================================================
+// Grounded AI Concierge Q&A Types (backend/app/schemas/concierge.py)
+// ============================================================================
+
+export type ConciergeCategory =
+  | 'dinner'
+  | 'lunch'
+  | 'breakfast'
+  | 'tour'
+  | 'activity'
+  | 'lodging'
+  | 'transit';
+
+export interface AIConciergeAskRequest {
+  question: string;
+  anchorItemId?: string | null;
+  budgetCeilingOverride?: number | null;
+  currency?: string | null;
+  radiusKm?: number | null;
+  requestedStartTime?: string | null;
+  requestedEndTime?: string | null;
+  category?: ConciergeCategory | string | null;
+  dietaryTags?: string[] | null;
+  maxRecommendations?: number;
+}
+
+export interface AIConciergeScoreBreakdown {
+  proximity: number;
+  rating: number;
+  budgetHeadroom: number;
+  final: number;
+  lexicalRelevance: number;
+}
+
+export interface AIConciergeRecommendation {
+  venueId: string;
+  internalVenueId: string;
+  venueName: string;
+  category: string;
+  pricePerPerson: number | string;
+  currency: string;
+  rating: number;
+  dietaryTags: string[];
+  openTime?: string | null;
+  closeTime?: string | null;
+  distanceKm?: number | null;
+  scores: AIConciergeScoreBreakdown;
+}
+
+export interface AIConciergeSource {
+  sourceId: string;
+  venueId: string;
+  venueName: string;
+  destination: string;
+  category: string;
+  pricePerPerson: number | string;
+  currency: string;
+  rating: number;
+  dietaryTags: string[];
+  openTime?: string | null;
+  closeTime?: string | null;
+}
+
+export interface AIConciergeParsedPreferences {
+  explicitFields: string[];
+  extractedCategory?: string | null;
+  extractedBudgetCeiling?: number | string | null;
+  extractedCurrency?: string | null;
+  currencyExplicitlySpecified: boolean;
+  unsupportedCurrencyDetected?: string | null;
+  unsupportedCurrencyAmount?: number | string | null;
+  extractedDietaryTags: string[];
+  extractedStartTime?: string | null;
+  extractedEndTime?: string | null;
+  timeOfDayHint?: string | null;
+  extractedRadiusKm?: number | null;
+  anchorTimeHint?: string | null;
+  anchorKeywordHint?: string | null;
+  needsClarification: boolean;
+  clarificationReason?: string | null;
+}
+
+export interface AIConciergeConstraintSummary {
+  effectiveBudgetCeiling?: number | string | null;
+  currency: string;
+  requiredDietaryTags: string[];
+  category?: string | null;
+  requestedStartTime?: string | null;
+  requestedEndTime?: string | null;
+  anchorItemId?: string | null;
+  anchorTitle?: string | null;
+  radiusKm?: number | null;
+  proximityApplied: boolean;
+  transitBufferMinutes: number;
+  transitBufferApplied: boolean;
+}
+
+export interface AIConciergeRejectionHighlight {
+  venueId: string;
+  venueName: string;
+  reasonCodes: string[];
+  messages: string[];
+}
+
+export interface AIConciergeAskResponse {
+  answer: string;
+  suggestedVenueId?: string | null;
+  recommendedVenueIds: string[];
+  sourceEvents: string[];
+  recommendations: AIConciergeRecommendation[];
+  sources: AIConciergeSource[];
+  constraintsApplied: AIConciergeConstraintSummary;
+  parsedPreferences: AIConciergeParsedPreferences;
+  rejectedCount: number;
+  rejectionHighlights: AIConciergeRejectionHighlight[];
+  needsClarification: boolean;
+  clarificationReason?: string | null;
+  providerUsed: string;
+  fallbackUsed: boolean;
+  fallbackReason?: string | null;
+  messageId?: string | null;
+  generatedAt: string;
+  latencyMs: number;
+}
+
+export interface AISuggestionWsPayload extends AIConciergeAskResponse {
+  askedByUserId?: string;
+  askedByDisplayName?: string;
+  question?: string;
+}
+
+

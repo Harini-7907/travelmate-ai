@@ -1,0 +1,24 @@
+# =============================================================================
+# TRAVELMATE AI — Isolated Infrastructure PostgreSQL 16 + PostGIS 3.4 + pgvector
+# Pinned to postgis/postgis:16-3.4 with pgvector extension installed
+# =============================================================================
+
+FROM postgis/postgis:16-3.4
+
+LABEL maintainer="TravelMate AI Engineering"
+LABEL description="PostgreSQL 16 with PostGIS 3.4 and pgvector extensions"
+
+# Update PostgreSQL APT repository to apt-archive for Debian Bullseye and install pgvector
+RUN echo "deb [trusted=yes] https://apt-archive.postgresql.org/pub/repos/apt bullseye-pgdg main" > /etc/apt/sources.list.d/pgdg.list && \
+    apt-get update && \
+    (apt-get install -y --no-install-recommends postgresql-16-pgvector || \
+    (apt-get install -y --no-install-recommends build-essential git postgresql-server-dev-16 && \
+     cd /tmp && \
+     git clone --branch v0.8.0 https://github.com/pgvector/pgvector.git && \
+     cd pgvector && \
+     make && \
+     make install && \
+     cd / && \
+     rm -rf /tmp/pgvector && \
+     apt-get purge -y --auto-remove build-essential git postgresql-server-dev-16)) && \
+    rm -rf /var/lib/apt/lists/*

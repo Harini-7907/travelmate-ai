@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   Clock,
   Compass,
+  Key,
   Layers,
   LogIn,
   PlusCircle,
@@ -27,12 +28,19 @@ import {
 } from 'lucide-react';
 import { AuthModal } from '../components/AuthModal';
 import { AnalyticsModal } from '../components/analytics/AnalyticsModal';
+import { CreateTripModal } from '../components/CreateTripModal';
+import { JoinTripModal } from '../components/JoinTripModal';
 import { PreferenceProfileCard } from '../components/PreferenceProfileCard';
 import { RecommendationRail } from '../components/RecommendationRail';
 import { TripCard } from '../components/TripCard';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, ApiClientError } from '../services/api';
-import { DashboardTrip, UserDashboardResponse } from '../types';
+import {
+  DashboardTrip,
+  JoinTripResponse,
+  TripResponse,
+  UserDashboardResponse,
+} from '../types';
 
 type TripTab = 'all' | 'active' | 'past' | 'finalized';
 
@@ -56,6 +64,12 @@ export const DashboardPage: React.FC = () => {
 
   // Selected trip for analytics inspection
   const [selectedAnalyticsTripId, setSelectedAnalyticsTripId] = useState<string | null>(null);
+
+  // Create Trip modal toggle
+  const [isCreateTripModalOpen, setIsCreateTripModalOpen] = useState(false);
+
+  // Join Trip by Code modal toggle
+  const [isJoinTripModalOpen, setIsJoinTripModalOpen] = useState(false);
 
   const fetchDashboard = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -115,6 +129,37 @@ export const DashboardPage: React.FC = () => {
     } finally {
       setRejoiningTripId(null);
     }
+  };
+
+  /**
+   * Trip Creation Handler:
+   * 1. Receive actual trip ID from backend
+   * 2. Refresh dashboard data
+   * 3. Navigate to /war-room/{tripId}
+   * 4. Preserve authenticated session
+   */
+  const handleTripCreated = async (newTrip: TripResponse) => {
+    const tripId = newTrip.tripId || newTrip.id;
+    try {
+      await fetchDashboard();
+    } catch {
+      // Non-blocking dashboard reload
+    }
+    navigate(`/war-room/${tripId}`);
+  };
+
+  /**
+   * Trip Join-by-Code Handler:
+   * Refreshes dashboard trip list immediately after successful membership creation.
+   */
+  const handleTripJoined = async (_joined: JoinTripResponse) => {
+    setActiveTab('active');
+    await fetchDashboard();
+  };
+
+  const handleOpenJoinedTrip = (tripId: string) => {
+    setIsJoinTripModalOpen(false);
+    handleQuickRejoin(tripId);
   };
 
   // Helper to get trips for current tab
@@ -438,6 +483,26 @@ export const DashboardPage: React.FC = () => {
               <span>All ({dashboard?.summary.totalTrips || 0})</span>
             </button>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="dashboard-join-trip-btn"
+              onClick={() => setIsJoinTripModalOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 shadow-sm hover:border-sky-500/60 hover:bg-sky-500/25 hover:text-white transition"
+            >
+              <Key className="h-3.5 w-3.5" />
+              <span>Join Trip</span>
+            </button>
+            <button
+              type="button"
+              data-testid="dashboard-new-trip-btn"
+              onClick={() => setIsCreateTripModalOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-brand-500 transition"
+            >
+              <PlusCircle className="h-3.5 w-3.5" />
+              <span>New Trip</span>
+            </button>
+          </div>
         </div>
 
         {/* Empty States */}
@@ -454,10 +519,20 @@ export const DashboardPage: React.FC = () => {
                 planning room using an invitation code.
               </p>
             </div>
-            <div className="pt-2">
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={() => navigate('/war-room')}
+                data-testid="dashboard-empty-join-trip-btn"
+                onClick={() => setIsJoinTripModalOpen(true)}
+                className="inline-flex items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 py-2.5 text-xs font-semibold text-sky-200 shadow-md hover:bg-sky-500/25 hover:text-white transition"
+              >
+                <Key className="h-4 w-4" />
+                <span>Join Trip by Code</span>
+              </button>
+              <button
+                type="button"
+                data-testid="dashboard-open-war-room-btn"
+                onClick={() => setIsCreateTripModalOpen(true)}
                 className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md hover:bg-brand-500 transition"
               >
                 <PlusCircle className="h-4 w-4" />
@@ -505,6 +580,25 @@ export const DashboardPage: React.FC = () => {
           tripId={selectedAnalyticsTripId}
           isOpen={Boolean(selectedAnalyticsTripId)}
           onClose={() => setSelectedAnalyticsTripId(null)}
+        />
+      )}
+
+      {/* Interactive Trip Creation Modal */}
+      {isCreateTripModalOpen && (
+        <CreateTripModal
+          isOpen={isCreateTripModalOpen}
+          onClose={() => setIsCreateTripModalOpen(false)}
+          onTripCreated={handleTripCreated}
+        />
+      )}
+
+      {/* Join Trip by Invitation Code Modal */}
+      {isJoinTripModalOpen && (
+        <JoinTripModal
+          isOpen={isJoinTripModalOpen}
+          onClose={() => setIsJoinTripModalOpen(false)}
+          onTripJoined={handleTripJoined}
+          onOpenTrip={handleOpenJoinedTrip}
         />
       )}
     </div>

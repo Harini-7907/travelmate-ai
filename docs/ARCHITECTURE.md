@@ -337,8 +337,27 @@ travelmate-ai/
 │   ├── DATABASE_DESIGN.md
 │   ├── API_SPECIFICATION.md
 │   └── ARCHITECTURE.md
-├── docker-compose.yml              # PostgreSQL (PostGIS + pgvector) + Redis + Backend + Frontend
+├── docker-compose.yml              # Dev stack: Postgres (PostGIS), Redis, Backend (:8001), Frontend (:5173)
+├── docker-compose.infrastructure.yml # Isolated infra: Postgres 16 + PostGIS 3.4 + pgvector + Redis 7.2
+├── docker-compose.prod.yml         # Prod stack: Postgres + authenticated Redis + single-worker FastAPI + Nginx
 ├── .env.example                    # Placeholder environment variables (zero secrets)
 ├── .gitignore
 └── README.md
 ```
+
+---
+
+## 4. Runtime Deployment Topology & Infrastructure Boundaries
+
+To maintain strict alignment between architecture diagrams and actual verified runtime behavior:
+
+1. **Ports & Reverse Proxy**:
+   - Backend FastAPI + WebSocket service runs on **`8001`** (`127.0.0.1:8001` locally; `backend:8001` inside Docker networks), keeping port `8000` completely free.
+   - Frontend Vite dev server runs on **`5173`** and proxies `/api` (with `ws: true`, covering `/api/v1/ws/*`) → `http://localhost:8001` and `/ws` → `ws://localhost:8001`. Production Nginx (`frontend/nginx.conf`) listens on port `80` and proxies `/api/v1/ws/` (WebSocket upgrade), `/ws/`, and `/api/` to `http://backend:8001`.
+2. **WebSocket Concurrency (`--workers 1`)**:
+   - `app/websocket/manager.py` (`ConnectionManager`) stores room connections, presence metadata, event sequence history, and single-use WebSocket tickets in **process memory**.
+   - Both local development and `backend/Dockerfile.prod` run **1 Uvicorn worker** (`--workers 1`). Horizontal multi-worker scaling requires integrating Redis Pub/Sub fan-out and Redis-backed ticket storage (not yet implemented).
+3. **Database & Extensions (Provisioned vs. Runtime)**:
+   - **Integrated at Runtime**: SQLite (local dev & tests with Haversine proximity fallback) and PostgreSQL 16 + PostGIS 3.4 (`psycopg` 3 + `geoalchemy2`, Alembic chain `0001_initial_schema` → `0005_postgis_spatial`, `ST_DWithin` + GiST expression index in `app/services/spatial_service.py`).
+   - **Provisioned in Docker Infrastructure, Deferred at Runtime**: `pgvector 0.8.6` (RAG currently uses the 384-dim `LexicalHashingVectorizer` baseline) and Redis 7.2.7 (authenticated in Compose; reserved for future multi-worker Pub/Sub and ticket sharing).
+

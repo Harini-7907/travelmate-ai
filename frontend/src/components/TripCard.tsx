@@ -26,6 +26,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { DashboardTrip } from '../types';
+import { canManageInvitations, copyTextToClipboard } from '../services/invitations';
 
 interface TripCardProps {
   trip: DashboardTrip;
@@ -117,12 +118,16 @@ export const TripCard: React.FC<TripCardProps> = ({
     );
   };
 
-  const handleCopyInvite = (e: React.MouseEvent) => {
+  const canShareInvite = canManageInvitations(trip.myRoomRole, trip.isLeader);
+
+  const handleCopyInvite = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!trip.inviteCode) return;
-    navigator.clipboard.writeText(trip.inviteCode);
-    setCopiedInvite(true);
-    setTimeout(() => setCopiedInvite(false), 2000);
+    if (!trip.inviteCode || !canShareInvite) return;
+    const ok = await copyTextToClipboard(trip.inviteCode);
+    if (ok) {
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2000);
+    }
   };
 
   return (
@@ -165,18 +170,24 @@ export const TripCard: React.FC<TripCardProps> = ({
           </div>
         </div>
 
-        {/* Secure Invite Code Section (Only shown if unexpired, unrevoked, and trip is unlocked) */}
-        {trip.inviteCode && trip.canRejoin && (
-          <div className="mt-3 flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/40 px-2.5 py-1.5 text-xs">
-            <div className="flex items-center gap-1.5 text-slate-400 font-mono text-[11px]">
+        {/* Secure Invite Code Section (Only shown for authorized leaders on active unlocked trips) */}
+        {trip.inviteCode && trip.canRejoin && canShareInvite && (
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/40 px-2.5 py-1.5 text-xs min-w-0">
+            <div className="flex items-center gap-1.5 text-slate-400 font-mono text-[11px] min-w-0">
               <Key className="h-3 w-3 text-brand-400 shrink-0" />
-              <span>Invite:</span>
-              <span className="font-semibold text-slate-200">{trip.inviteCode}</span>
+              <span className="shrink-0">Invite:</span>
+              <span
+                data-testid={`trip-card-invite-code-${trip.tripId}`}
+                className="font-semibold text-slate-200 truncate"
+              >
+                {trip.inviteCode}
+              </span>
             </div>
             <button
               type="button"
+              data-testid={`trip-card-copy-invite-${trip.tripId}`}
               onClick={handleCopyInvite}
-              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white transition"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white transition shrink-0"
               title="Copy Invite Code"
             >
               {copiedInvite ? (

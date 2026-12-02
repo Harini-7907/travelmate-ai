@@ -1,0 +1,104 @@
+erDiagram
+    USERS ||--o{ TRIPS : "leads (leader_user_id)"
+    USERS ||--o{ TRIP_PARTICIPANTS : "participates"
+    TRIPS ||--o{ TRIP_PARTICIPANTS : "has members"
+    TRIPS ||--o{ TRIP_INVITATIONS : "issues codes"
+    USERS ||--o{ TRIP_INVITATIONS : "invites"
+    DESTINATIONS ||--o{ TRIPS : "hosts"
+    DESTINATIONS ||--o{ VENUE_METADATA : "catalogs"
+    VENUE_METADATA ||--o{ VENUE_DIETARY_TAGS : "tagged with"
+    TRIPS ||--o{ ITINERARY_ITEMS : "schedules"
+    VENUE_METADATA ||--o{ ITINERARY_ITEMS : "pinned as"
+    USERS ||--o{ ITINERARY_ITEMS : "pinned by"
+    ITINERARY_ITEMS ||--o{ ITEM_VOTES : "contested via"
+    USERS ||--o{ ITEM_VOTES : "casts"
+    TRIPS ||--o{ BUDGET_RECORDS : "records ledger"
+    ITINERARY_ITEMS ||--o{ BUDGET_RECORDS : "linked item"
+    BUDGET_RECORDS ||--o{ BUDGET_SPLITS : "allocates"
+    USERS ||--o{ BUDGET_SPLITS : "owes share"
+    TRIPS ||--o{ CHAT_MESSAGES : "persists chat & AI"
+    USERS ||--o{ CHAT_MESSAGES : "authors"
+    USERS ||--o{ INTERACTIONS : "logs affinity"
+    TRIPS ||--o{ INTERACTIONS : "trip context"
+    VENUE_METADATA ||--o{ INTERACTIONS : "rated venue"
+
+    USERS {
+        varchar36 id PK
+        varchar email UK
+        varchar password_hash
+        varchar display_name
+        varchar role "viewer|planner|leader|admin"
+        numeric budget_ceiling "Decimal(12,2)"
+        json dietary_tags
+    }
+
+    DESTINATIONS {
+        varchar36 id PK
+        varchar slug UK
+        varchar name UK
+        varchar currency
+        float default_lat
+        float default_lng
+    }
+
+    TRIPS {
+        varchar36 id PK
+        varchar name
+        varchar invite_code UK "AB-XXXX"
+        varchar36 leader_user_id FK
+        varchar36 destination_id FK
+        date start_date
+        date end_date
+        numeric total_budget "Decimal(12,2)"
+        varchar status "drafting|live|finalized|leader_disconnected"
+        int max_participants "1..50"
+        boolean is_locked
+        timestamptz finalized_at
+    }
+
+    TRIP_PARTICIPANTS {
+        varchar36 trip_id PK, FK
+        varchar36 user_id PK, FK
+        varchar room_role "viewer|planner|leader|admin"
+        numeric personal_budget_ceiling
+        numeric weight_share "Decimal(8,4)"
+        boolean is_muted
+    }
+
+    TRIP_INVITATIONS {
+        varchar36 id PK
+        varchar36 trip_id FK
+        varchar token UK
+        varchar assigned_role "viewer|planner"
+        varchar status "pending|accepted|declined|expired|revoked"
+        varchar invitee_email
+        timestamptz expires_at
+    }
+
+    VENUE_METADATA {
+        varchar36 id PK
+        varchar external_id UK "e.g. v_3391"
+        varchar36 destination_id FK
+        varchar category
+        numeric price_per_person "Decimal(12,2)"
+        time hours_open
+        time hours_close
+        float lat
+        float lng
+        geometry coordinates "SRID 4326 POINT (PG) / Text deferred (SQLite)"
+        float rating
+        json embedding "384-dim lexical vector"
+    }
+
+    ITINERARY_ITEMS {
+        varchar36 id PK
+        varchar36 trip_id FK
+        varchar36 venue_id FK
+        int day_index
+        time start_time
+        time end_time
+        varchar lifecycle_stage "drafting|voting|locked"
+        int position_version "Optimistic lock counter"
+        varchar split_type "even|weighted|custom"
+        numeric custom_cost_override
+    }
