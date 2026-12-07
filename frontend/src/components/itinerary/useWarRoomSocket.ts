@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { apiClient } from '../../services/api';
+import { buildWarRoomWebSocketUrl } from '../../services/wsUrl';
 import type {
   AISuggestionWsPayload,
   ChatMessageResponse,
@@ -94,10 +95,8 @@ export function useWarRoomSocket({
       const ticketRes = await apiClient.getWsTicket(tripId);
       if (!isMountedRef.current) return;
 
-      // 2. Build WebSocket endpoint URL
-      const protocol = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const host = typeof window !== 'undefined' ? window.location.host : 'localhost:5173';
-      const wsUrl = `${protocol}//${host}/api/v1/ws/trips/${encodeURIComponent(tripId)}?ticket=${ticketRes.ticket}`;
+      // 2. Build WebSocket endpoint URL (VITE_WS_BASE_URL -> VITE_API_BASE_URL -> window.location)
+      const wsUrl = buildWarRoomWebSocketUrl(tripId, ticketRes.ticket);
 
       const ws = new WebSocket(wsUrl);
       socketRef.current = ws;
