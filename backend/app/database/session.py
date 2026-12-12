@@ -1,11 +1,17 @@
 from collections.abc import Generator
+import logging
 from typing import Any
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
+from sqlalchemy.engine.url import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+EXPECTED_SUPABASE_POOLER_HOST = "aws-0-ap-south-1.pooler.supabase.com"
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -22,6 +28,32 @@ def normalize_database_url(database_url: str) -> str:
     return cleaned
 
 
+def _log_engine_connection_diagnostics(normalized_url: str) -> None:
+    """Temporary safe startup diagnostic logging (never logs passwords or full URLs)."""
+    try:
+        parsed_url = make_url(normalized_url)
+    except Exception as exc:
+        logger.warning(
+            "Database engine init diagnostic: unable to parse DATABASE_URL (%s)",
+            type(exc).__name__,
+        )
+        return
+
+    host = parsed_url.host
+    username = parsed_url.username
+    driver = parsed_url.drivername
+    uses_expected_pooler = host == EXPECTED_SUPABASE_POOLER_HOST
+
+    logger.warning(
+        "Database engine init diagnostic: host=%s username=%s driver=%s "
+        "uses_expected_supabase_pooler=%s",
+        host,
+        username,
+        driver,
+        uses_expected_pooler,
+    )
+
+
 def _build_engine(database_url: str) -> Engine:
     normalized_url = normalize_database_url(database_url)
     is_sqlite = normalized_url.startswith("sqlite")
@@ -33,6 +65,7 @@ def _build_engine(database_url: str) -> Engine:
         kwargs["pool_size"] = 10
         kwargs["max_overflow"] = 20
 
+    _log_engine_connection_diagnostics(normalized_url)
     db_engine = create_engine(normalized_url, **kwargs)
 
     if is_sqlite:
