@@ -66,53 +66,79 @@ def test_alembic_config_url_escaping_and_normalization() -> None:
     )
 
 
-def test_build_engine_logs_safe_supabase_pooler_diagnostics_without_password(caplog) -> None:
+def test_build_engine_logs_safe_supabase_pooler_boolean_diagnostics_without_secrets(caplog) -> None:
     secret_password = "SuperSecretPassword98765"
+    expected_username = "postgres.docfvzonlwayuyprudlb"
     pooler_url = (
-        f"postgresql://postgres.docfvzonlwayuyprudlb:{secret_password}"
+        f"postgresql://{expected_username}:{secret_password}"
         "@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require"
     )
     with caplog.at_level("WARNING", logger="app.database.session"):
         eng = _build_engine(pooler_url)
     try:
         assert any(
-            "host=aws-0-ap-south-1.pooler.supabase.com" in rec.message
-            and "username=postgres.docfvzonlwayuyprudlb" in rec.message
-            and "driver=postgresql+psycopg" in rec.message
-            and "uses_expected_supabase_pooler=True" in rec.message
+            "driver=postgresql+psycopg" in rec.message
+            and "parsed_username_is_postgres=False" in rec.message
+            and "parsed_username_has_project_ref=True" in rec.message
+            and "parsed_username_matches_expected_project_ref=True" in rec.message
+            and "parsed_host_matches_expected_pooler=True" in rec.message
             for rec in caplog.records
         )
         for rec in caplog.records:
             assert secret_password not in rec.message
+            assert expected_username not in rec.message
+            assert "docfvzonlwayuyprudlb" not in rec.message
+            assert "aws-0-ap-south-1.pooler.supabase.com" not in rec.message
             assert "postgresql://" not in rec.message
             assert "postgresql+psycopg://" not in rec.message
     finally:
         eng.dispose()
 
 
-def test_build_engine_logs_safe_non_pooler_and_sqlite_diagnostics(caplog) -> None:
+def test_build_engine_logs_safe_plain_postgres_other_ref_and_sqlite_booleans(caplog) -> None:
     secret_password = "AnotherSecretPassword12345"
-    other_url = f"postgresql://postgres:{secret_password}@localhost:5432/travelmate_ai"
+    plain_postgres_pooler_url = (
+        f"postgresql://postgres:{secret_password}"
+        "@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require"
+    )
+    other_ref_username = "postgres.otherprojectref0000"
+    other_ref_url = f"postgresql://{other_ref_username}:{secret_password}@localhost:5432/travelmate_ai"
+
     with caplog.at_level("WARNING", logger="app.database.session"):
-        eng_pg = _build_engine(other_url)
+        eng_plain = _build_engine(plain_postgres_pooler_url)
+        eng_other = _build_engine(other_ref_url)
         eng_sqlite = _build_engine("sqlite:///:memory:")
     try:
         assert any(
-            "host=localhost" in rec.message
-            and "username=postgres" in rec.message
-            and "driver=postgresql+psycopg" in rec.message
-            and "uses_expected_supabase_pooler=False" in rec.message
+            "driver=postgresql+psycopg" in rec.message
+            and "parsed_username_is_postgres=True" in rec.message
+            and "parsed_username_has_project_ref=False" in rec.message
+            and "parsed_username_matches_expected_project_ref=False" in rec.message
+            and "parsed_host_matches_expected_pooler=True" in rec.message
             for rec in caplog.records
         )
         assert any(
-            "host=None" in rec.message
-            and "username=None" in rec.message
-            and "driver=sqlite" in rec.message
-            and "uses_expected_supabase_pooler=False" in rec.message
+            "driver=postgresql+psycopg" in rec.message
+            and "parsed_username_is_postgres=False" in rec.message
+            and "parsed_username_has_project_ref=True" in rec.message
+            and "parsed_username_matches_expected_project_ref=False" in rec.message
+            and "parsed_host_matches_expected_pooler=False" in rec.message
+            for rec in caplog.records
+        )
+        assert any(
+            "driver=sqlite" in rec.message
+            and "parsed_username_is_postgres=False" in rec.message
+            and "parsed_username_has_project_ref=False" in rec.message
+            and "parsed_username_matches_expected_project_ref=False" in rec.message
+            and "parsed_host_matches_expected_pooler=False" in rec.message
             for rec in caplog.records
         )
         for rec in caplog.records:
             assert secret_password not in rec.message
+            assert other_ref_username not in rec.message
+            assert "otherprojectref0000" not in rec.message
+            assert "postgresql://" not in rec.message
     finally:
-        eng_pg.dispose()
+        eng_plain.dispose()
+        eng_other.dispose()
         eng_sqlite.dispose()

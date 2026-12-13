@@ -12,6 +12,7 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 EXPECTED_SUPABASE_POOLER_HOST = "aws-0-ap-south-1.pooler.supabase.com"
+EXPECTED_SUPABASE_POOLER_USERNAME = "postgres.docfvzonlwayuyprudlb"
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -29,7 +30,7 @@ def normalize_database_url(database_url: str) -> str:
 
 
 def _log_engine_connection_diagnostics(normalized_url: str) -> None:
-    """Temporary safe startup diagnostic logging (never logs passwords or full URLs)."""
+    """Temporary safe startup diagnostic logging (booleans + driver only; never logs secrets or usernames)."""
     try:
         parsed_url = make_url(normalized_url)
     except Exception as exc:
@@ -39,18 +40,26 @@ def _log_engine_connection_diagnostics(normalized_url: str) -> None:
         )
         return
 
+    username = parsed_url.username or ""
     host = parsed_url.host
-    username = parsed_url.username
     driver = parsed_url.drivername
-    uses_expected_pooler = host == EXPECTED_SUPABASE_POOLER_HOST
+
+    parsed_username_is_postgres = username == "postgres"
+    parsed_username_has_project_ref = "." in username and bool(username.split(".", 1)[1])
+    parsed_username_matches_expected_project_ref = username == EXPECTED_SUPABASE_POOLER_USERNAME
+    parsed_host_matches_expected_pooler = host == EXPECTED_SUPABASE_POOLER_HOST
 
     logger.warning(
-        "Database engine init diagnostic: host=%s username=%s driver=%s "
-        "uses_expected_supabase_pooler=%s",
-        host,
-        username,
+        "Database engine init diagnostic: driver=%s "
+        "parsed_username_is_postgres=%s "
+        "parsed_username_has_project_ref=%s "
+        "parsed_username_matches_expected_project_ref=%s "
+        "parsed_host_matches_expected_pooler=%s",
         driver,
-        uses_expected_pooler,
+        parsed_username_is_postgres,
+        parsed_username_has_project_ref,
+        parsed_username_matches_expected_project_ref,
+        parsed_host_matches_expected_pooler,
     )
 
 
