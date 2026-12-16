@@ -1,0 +1,40 @@
+# =============================================================================
+# TRAVELMATE AI — Backend Production Docker Build Context Exclusions
+# Keeps local SQLite databases, secrets, caches, virtualenvs, and tests out of
+# the container image while preserving app/, alembic/, alembic.ini, and
+# requirements.txt for runtime and migrations.
+# =============================================================================
+
+# Local SQLite databases & sidecar files
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+.test_runtime/
+
+# Environment & secret files
+.env*
+
+# Python caches, bytecode, and coverage artifacts
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Tests
+tests/
+
+# Virtual environments & Node dependencies
+.venv/
+venv/
+node_modules/
